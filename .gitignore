@@ -1,0 +1,9 @@
+/target
+/elastic-data
+/elastic-server.toml
+/elastic-client.toml
+*.db
+*.db-wal
+*.db-shm
+.elastic/
+.DS_Store

@@ -1,0 +1,35 @@
+# Elastic Build server configuration.
+# Relative paths are resolved against this file's directory.
+
+bind = "127.0.0.1"
+port = 7878
+data_dir = "./elastic-data"
+
+# Optional explicit locations (defaults are derived from data_dir):
+# db_path = "./elastic-data/server.db"
+# store_path = "./elastic-data/store"
+# log_path = "./elastic-data/logs"
+
+start_local_worker = true
+worker_poll_ms = 100
+
+[settings]
+cache_limit_bytes = 10737418240       # 10 GiB
+trash_enabled = true
+trash_limit_bytes = 2147483648        # 2 GiB
+trash_retention_secs = 604800         # 7 days
+pin_enabled = true
+default_optimization = 2
+# max_concurrent_actions defaults to the number of logical CPU threads.
+# Uncomment to override:
+# max_concurrent_actions = 8
+log_limit_bytes = 16777216            # 16 MiB
+log_keep_files = 3
+download_policy = "all"               # all | source_only | local_platform
+client_timeout_secs = 120
+action_timeout_secs = 600
+max_action_retries = 3
+gc_interval_secs = 60
+monitor_interval_secs = 30
+alert_cache_percent = 90
+# webhook_url = "https://hooks.example.com/elastic-build"

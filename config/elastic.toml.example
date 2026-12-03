@@ -1,0 +1,11 @@
+[package]
+name = "demo"
+version = "1.0.0"
+
+[build]
+command = "sh build.sh"
+outputs = ["target/libdemo.a"]
+rebuild_cost_ms = 2500
+
+# [dependencies]
+# base = "1.0.0"

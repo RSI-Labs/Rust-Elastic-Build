@@ -1,0 +1,9 @@
+# Written/updated by `elastic-client register`.
+server = "http://127.0.0.1:7878"
+client_id = "my-agent"
+repo_path = "/absolute/path/to/repo"
+mode = "native"                       # native | docker | remote
+# callback_url = "http://10.0.0.42:8787"
+# host_repo_path = "/host/path/when/running/in/docker"
+# cache_dir = "/absolute/path/to/repo/.elastic/cache"
+heartbeat_secs = 30
