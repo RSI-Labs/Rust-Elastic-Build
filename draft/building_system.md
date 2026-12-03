@@ -1,0 +1,140 @@
+
+
+Fine-grained Incremental Compiler
+
+文件、函数、Module Interface、泛型实例和 Build Action 各自独立缓存。
+
+
+Global Build Coordinator
+
+相同构建请求在多个 Agent 之间去重，真正做到 Build Once, Share Everywhere。
+
+
+Reference-aware Artifact Storage
+
+系统知道每个 Artifact 被谁使用、为什么保留、何时可以删除。
+
+
+Cost-aware Garbage Collection
+
+根据引用、Lease、Pin、磁盘压力和重新构建成本管理存储。
+
+
+1000 Agents · One Shared Build Infrastructure
+
+下面是我对Saq生态的描述。
+
+静态编译，静态运行，incrementally compile每个文件，但是保存一个global cache folder，几十个agent在一个codebase工作的时候，遇见大量重复编译的文件，直接保存在一个单一的global cache folder；
+
+4. 拉满optimization，可以用llvm拉满，因为是incrementally compile改动文件，单个文件拉满optimization问题不大；
+
+5. 设置一个global manager，统一管理dependency package和编译过程中的cache binary，允许每个compiler去checkout latest diff去更新管理，这个我还没想好，容我把这个完善一下，总之就是每段source code和cache，可以通过这段source code的最快checksum作为index来进行cache manager里查找。
+
+一旦查找checksum发现编译完成，就直接fetch binary/lib/cache/object file，实在找不到再自己编译；
+
+global cache database保存一个对应每个binary cache的map list，反向记录本地硬盘上的所有文件path list，看看是否这些文件依然存在并且没有更新。如果所有文件删除干净，或者所有文件已经全部更新，就把老旧版本的binary cache删除掉。
+
+这样1000 local agent可以最大限度地共享一份cache，减少对你珍贵的NAND硬盘的占用。
+
+
+
+下面是package manager server和client的设计：
+
+
+我总结一下：100个Agent并行出活儿的时代，codebase management必须同时满足以下四个设计：
+
+1. package必须统一管理，相同package必须在一个manager下面统一管好，读或者编译的时候直接link过去（pnpm、cargo、uv等等常见工具已经完整支持）；
+
+2. 对于编译型语言，不仅要求增量式编译， 而且必须满足多个agent编译同一份module或者lib时只编译一次，要保证编译后的binary/lib/dll/crates可以被多个agent共用，这样80%以上的compiling编译的时间就会砍掉，80%以上的硬盘也会省下来（bazel for C++/C/rust、sccache for C++/C/rust等等也已经实现）；
+
+好了，这时候你会意识到，哪怕对于google和meta这种大公司，bazel和sccache已经能解决了绝大多数问题，已经可以足够一些超级大的项目进行分布式、增量、巨大并发、复杂依赖、巨大组织的code management的所有问题，那么直接照搬给100个本地agent，也没有大问题。
+
+然而今天此时此刻，这是不够的，因为bazel和sccache对于cache的管理是单向的，client提交需求，server看看是否hit the cache，然后决定是否编译，
+
+但是这些server是无法决定这些cache能否被保留，一旦不被保留，甚至整个codebase都没了，所有dependency也都没了，这些存在local storage就是个大问题。
+
+因为你的本地storage是有限的，哪怕你的macbook pro是8TB的，也是很容易被这些cache把硬盘彻底占满，影响了我们本地硬盘存储和swap的空间。
+
+所以还要必须满足……
+
+3. 设立一个server，以暴君的形态和名义，掌管所有client，每个client控制一个repo，每台本地agent、docker agent、remote agent可能会有多个client，总之每个client工作之前，必须首先在server上进行注册备案，
+
+server对每个client codebase进行dependency引用计数，如果每个client添加一个dependency package，需要上报给server，server需要修改或者添加这个dependency的引用计数，并且指向这个client；如果client删除了一个或者多个dependency，需要主动上报给server，server也修改这个dependency的引用和计数，并且一旦这个dependency没人用了，就直接删除，或者扔到trash bin里面随时删除。
+
+trash bin里面的dependency包括源代码和编译好的binary，当server需要恢复的时候，可以直接恢复，或者当trash bin增大到一定大小的时候，server可以直接按照时间删除，或者按照历史最大引用的大小排序，最少引用的dependency可以直接删除。
+
+当然，用户可以disable trash bin这个功能，那么server就直接自动主动删除所有无人引用的package。
+
+总而言之，server维护一个巨大的reference graph，里面包括所有client（每个repo）的地址和位置，以及client需要的所有dependency，并且当client需要一个dependency的时候，server需要准备好，
+
+当client需要both source codes and binary的时候，server可以尝试去fetch binary和source code，如果没有binary，server需要自己第一时间编译好binary，
+
+对于client而言，每一步对dependency进行添加和删除，必须向server进行汇报，以方便server第一时间完成准备，同时client也完全可以本地fetch和准备所有dependency，并且完成所有编译，但是默认应该从server端进行所有dependency的fetch和compile，server端可以在本地或者远程进行编译，server端也可以直接fetch binary和source code。
+
+4. 对于module，每个module必须有一个唯一的checksum，checksum是对整个module的源代码文件和文件名组合后的hash值，server端可以通过这个checksum来判断module是否已经存在，如果存在则直接fetch binary，否则需要编译。
+
+5. 对于编译dependency时依赖其他dependency，server端同样先查找本地是否有已经编译好的binary，如果没有则需要编译，编译完成后server端需要将binary和源代码都保存到本地cache，并且更新reference graph。对于本地所有已经存储的dependency，server端同时也需要维护一个reference graph，记录每个dependency的引用情况，以便在需要时进行垃圾回收，如果某个dependency没有任何client引用，也没有其他dependency依赖它，那么server端可以将移入trash bin或者直接删除，以节省存储空间。
+
+6. 每次编译需要设定一个编译的optimization level，client提交添加dependency时可以指定编译的optimization level，server端需要根据这个level进行编译，并且保存不同level的binary和源代码，以便不同client可以选择不同的optimization level进行fetch和使用。如果client需要更高的optimization level，server端需要重新编译并保存新的binary和源代码，同时更新reference graph。
+
+server提供一个默认的optimization level，如果client没有指定，则使用默认level进行编译和保存，如果dependency也没有指定，则使用默认level进行编译和保存。
+
+7. 对于每个package的发布，可以只提供source code，也可以提供binary，server端需要根据client的需求进行选择，如果client只需要source code，则server端只提供source code，如果client需要binary，则server端需要提供binary和source code。
+
+binary需要标注optimization level和checksum，以及提供对应的操作系统、指令集、平台架构信息、编译器版本号，以便client可以选择合适的binary进行fetch和使用。
+
+操作系统：默认值为本地操作系统
+CPU架构：默认值为本地CPU架构
+编译器版本号：默认值为latest version
+
+对于server端的package管理，server可以选择只下载source code，也可以选择下载全部所有binary和source code，也可以只下载对应本平台架构的binary，以节省存储空间和下载时间。server端可以提供一个配置选项，让用户选择下载策略，以便根据实际需求进行调整。
+
+8. 对于client端的package管理，当client删掉整个repo或者某个module时，client必须向server端汇报删除操作，server端需要更新reference graph，并且检查是否有其他client仍然引用该module，如果没有，则可以将该module移入trash bin或者直接删除，以节省存储空间。
+
+用户需要对client删掉的module或者dependency进行主动汇报，以便server端可以及时更新reference graph，避免出现孤立的module或者dependency占用存储空间。
+
+9. 对于server端的垃圾回收机制，用户作为manager可以指令server可以主动扫描reference graph，检查是否有孤立的module或者dependency，如果发现没有任何client引用的module或者dependency，可以将其移入trash bin或者直接删除，以节省存储空间。
+
+对于本机repo，server存储这个repo的path和所有module的信息，server直接扫描本地的repo和module，检查是否有孤立的module或者dependency，如果发现没有任何client引用的module或者dependency，可以将其移入trash bin或者直接删除，以节省存储空间。
+
+10. server可以enable或者disable一个pin的功能，pin的功能是指某个module或者dependency被标记为不可删除，即使没有任何client引用，也不会被移入trash bin或者删除，以便用户可以保留一些重要的module或者dependency。
+
+在server运行中，用户可以enable或者disable pin功能，用户可以对某个module或者dependency进行pin操作，标记为不可删除，也可以取消pin操作，允许其被移入trash bin或者删除。
+
+当pin功能被disable时，server可以根据reference graph进行垃圾回收，将没有任何client引用的module或者dependency移入trash bin或者直接删除，以节省存储空间。
+
+当pin功能被disable时，client端也可以选择不汇报删除操作，server端会根据reference graph进行垃圾回收，将没有任何client引用的module或者dependency移入trash bin或者直接删除，以节省存储空间。
+
+11. client总共有三种模式：
+
+a. native。和server处在同一台电脑，只要client和server在同一台电脑上，client直接在terminal里向server发送http请求，server直接返回结果，server也可以随时根据client的path直接检查module和dependency的状态，进行垃圾回收和更新reference graph。
+
+b. local docker。client和server处在同一台电脑上，但是client运行在docker容器里，client通过docker网络向server发送http请求，server直接返回结果，server也可以随时根据client的docker信息和在docker内部的path直接检查module和dependency的状态，进行垃圾回收和更新reference graph；
+
+c. remote，无论在远程的agent还是在远程的docker容器里，client和server不在同一台电脑上，client通过http请求向server发送请求，server返回结果，这时候要求client同时提供一个server端口，server可以通过这个端口向client发送http请求，client返回结果，server也可以随时根据client的path直接检查module和dependency的状态，进行垃圾回收和更新reference graph。一旦client无法通信成功，server不确定client的状态，则直接删掉client的所有module和dependency，server端的reference graph也会被更新，server端会将client的所有module和dependency移入trash bin或者直接删除，以节省存储空间。
+
+如果client希望保留某些module或者dependency，要么client随时在线并且回应server的请求，要么client在离线之前向server汇报删除操作，server端会根据reference graph进行垃圾回收，将没有任何client引用的module或者dependency移入trash bin或者直接删除，以节省存储空间，要么client提前将这些module或者dependency进行pin操作，标记为不可删除，以便用户可以保留一些重要的module或者dependency。
+
+12. server需要维护一个database，记录所有client的状态和module/dependency的引用情况，数据库需要支持高并发访问和快速查询，以便server可以及时响应client的请求，并且进行垃圾回收和更新reference graph。
+
+13. 当server收到client的请求时，server需要根据client的请求类型进行处理，包括添加dependency、删除dependency、查询dependency状态、fetch binary/source code等操作，并且在处理完请求后，server需要更新reference graph和数据库，以便保持最新的状态。server需要维护一个编译队列，确保同一时间只有一个client在编译同一个module或者dependency，以避免重复编译和浪费资源。
+
+另外用户需要设置一个server端的配置文件，配置文件中可以设置server的端口、数据库连接信息、垃圾回收策略、pin功能开关、默认优化级别、最大并发数等参数，以便根据实际需求进行调整。
+
+server的每个队列中的编译任务是一个action，action可以在本地执行，也可以在远程执行，server需要根据client的请求和当前的资源情况，决定action的执行位置，并且在action执行完成后，server需要更新reference graph和数据库，以便保持最新的状态。action需要包含所有必要的信息，包括module/dependency的路径、编译选项、优化级别、依赖关系、编译器版本号、最大并发threads数量等，以便compiling worker或者server本地执行action时可以正确执行编译任务.
+
+执行action的既可以是server本地，也可以是远程的compiling worker，server需要维护一个worker池，worker可以是本地的，也可以是远程的，server需要根据当前的资源情况和编译任务的优先级，决定action的执行位置，并且在action执行完成后，server需要更新reference graph和数据库，以便保持最新的状态。worker需要支持异步执行和回调机制，以便client可以在action完成后收到通知，并且可以根据需要进行后续操作。worker需要包含所有必要的信息，包括module/dependency的路径、编译选项、优化级别、依赖关系、编译器版本号、最大并发threads数量等，以便执行action时可以正确执行编译任务。
+
+14. server需要提供一个web界面，用户可以通过web界面查看所有client的状态、module/dependency的引用情况、编译队列、垃圾回收情况等信息，并且可以通过web界面进行操作，包括添加dependency、删除dependency、查询dependency状态、fetch binary/source code等操作。web界面需要支持高并发访问和快速响应，以便用户可以及时获取最新的状态信息。
+
+15. server需要提供一个日志系统，记录所有client的请求、server的处理过程、编译任务的执行情况、垃圾回收的操作等信息，并且可以根据需要进行查询和分析，以便用户可以了解系统的运行情况和性能瓶颈。日志系统需要支持高并发写入和快速查询，以便保持系统的稳定性和可靠性。
+
+16. server需要限定一个cache size，超过这个大小就需要进行垃圾回收，删除一些不常用的module或者dependency，以节省存储空间。用户可以通过web界面设置cache size的上限，并且可以根据实际需求进行调整。同时需要限定一个log size，超过这个大小就需要进行日志轮转，删除一些过期的日志文件，以节省存储空间。用户可以通过web界面设置log size的上限，并且可以根据实际需求进行调整。
+
+17. server需要提供一个监控系统，实时监控所有client的状态、module/dependency的引用情况、编译队列、垃圾回收情况等信息，并且可以根据需要进行报警和通知，以便用户可以及时了解系统的运行情况和性能瓶颈。监控系统需要支持高并发访问和快速响应，以便用户可以及时获取最新的状态信息。
+
+18. 对于client而言，既可以完全通过server端进行所有dependency的fetch和compile，也可以完全在本地进行所有dependency的fetch和compile，或者两者结合，client可以选择从server端fetch binary和source code，也可以选择从本地fetch binary和source code，并且可以根据需要进行编译。client需要维护一个本地cache，保存已经fetch的binary和source code，以便在离线状态下也可以进行编译和运行。
+
+19. server应该记录所有对某个package和module进行pin的client信息，一旦client主动销毁了reposerver应该自动取消这个package和module的pin状态，并且检查是否这个repo是不是最后一个pin这个package和module的client，如果是最后一个client，那么server应该自动取消这个package和module的pin状态。
+
+如果client在本地和docker里已经被删掉，server应该自动取消这个package和module的pin状态，并且检查是否这个repo是不是最后一个pin这个package和module的client，如果是最后一个client，那么server应该自动取消这个package和module的pin状态。
