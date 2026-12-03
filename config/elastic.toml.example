@@ -3,6 +3,8 @@ name = "demo"
 version = "1.0.0"
 
 [build]
+# build.sh receives ELASTIC_BUILD_PROFILE=release|debug and
+# ELASTIC_OPT_LEVEL=0..3. The default request is release + optimization 3.
 command = "sh build.sh"
 outputs = ["target/libdemo.a"]
 rebuild_cost_ms = 2500

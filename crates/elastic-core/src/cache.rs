@@ -6,6 +6,42 @@ use crate::checksum::sha256_hex;
 use crate::model::ArtifactKind;
 
 pub const DEFAULT_COMPILER_VERSION: &str = "latest";
+
+/// Whether compiled artifacts were produced with a debug or release profile.
+///
+/// This is intentionally separate from `optimization`: the profile also
+/// controls debug assertions, debug info, abort/trap behaviour and other
+/// compiler settings.  It is part of every artifact/action cache key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuildProfile {
+    Debug,
+    #[default]
+    Release,
+}
+
+impl BuildProfile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Release => "release",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "debug" => Some(Self::Debug),
+            "release" => Some(Self::Release),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for BuildProfile {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
 /// Source artifacts do not belong to a concrete machine.
 pub const PORTABLE_OS: &str = "any";
 pub const PORTABLE_ARCH: &str = "any";
@@ -124,6 +160,7 @@ pub struct ArtifactKey {
     /// Module checksum for package units, content/compiler key for
     /// fine-grained units.
     pub module_checksum: String,
+    pub profile: BuildProfile,
     pub optimization: u8,
     pub target: Target,
     pub variant: Option<String>,
@@ -133,6 +170,7 @@ impl ArtifactKey {
     pub fn new(
         kind: ArtifactKind,
         module_checksum: impl Into<String>,
+        profile: BuildProfile,
         optimization: u8,
         target: Target,
         variant: Option<String>,
@@ -140,6 +178,7 @@ impl ArtifactKey {
         Self {
             kind,
             module_checksum: module_checksum.into(),
+            profile,
             optimization,
             target,
             variant,
@@ -153,6 +192,12 @@ impl ArtifactKey {
         value.push('\u{1f}');
         value.push_str(&self.module_checksum);
         value.push('\u{1f}');
+        // Source is profile-independent and predates the profile field; keep
+        // its canonical identity stable for existing databases.
+        if self.kind != ArtifactKind::Source {
+            value.push_str(self.profile.as_str());
+            value.push('\u{1f}');
+        }
         value.push_str(&self.optimization.to_string());
         value.push('\u{1f}');
         value.push_str(&self.target.os);
@@ -183,6 +228,7 @@ mod tests {
         let key = ArtifactKey::new(
             ArtifactKind::Binary,
             "abc",
+            BuildProfile::Release,
             2,
             Target::new("macos", "aarch64", "latest"),
             Some("demo".into()),
@@ -195,8 +241,52 @@ mod tests {
         assert_ne!(key.id(), other.id());
 
         other = key.clone();
+        other.profile = BuildProfile::Debug;
+        assert_ne!(key.id(), other.id());
+
+        other = key.clone();
         other.target.arch = "x86_64".into();
         assert_ne!(key.id(), other.id());
+    }
+
+    #[test]
+    fn source_artifacts_are_shared_but_binaries_are_profile_specific() {
+        let target = Target::portable();
+        let source_release = ArtifactKey::new(
+            ArtifactKind::Source,
+            "abc",
+            BuildProfile::Release,
+            0,
+            target.clone(),
+            Some("package-source".into()),
+        );
+        let source_debug = ArtifactKey::new(
+            ArtifactKind::Source,
+            "abc",
+            BuildProfile::Debug,
+            0,
+            target.clone(),
+            Some("package-source".into()),
+        );
+        assert_eq!(source_release.id(), source_debug.id());
+
+        let binary_release = ArtifactKey::new(
+            ArtifactKind::Binary,
+            "abc",
+            BuildProfile::Release,
+            3,
+            target.clone(),
+            Some("package-build".into()),
+        );
+        let binary_debug = ArtifactKey::new(
+            ArtifactKind::Binary,
+            "abc",
+            BuildProfile::Debug,
+            3,
+            target,
+            Some("package-build".into()),
+        );
+        assert_ne!(binary_release.id(), binary_debug.id());
     }
 
     #[test]

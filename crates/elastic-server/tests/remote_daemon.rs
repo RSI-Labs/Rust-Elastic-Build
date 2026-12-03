@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use common::TestServer;
 use elastic_client::{ClientConfig, MarkerStore};
-use elastic_core::{ClientMode, DependencyMarker, SubmitActionRequest, Target};
+use elastic_core::{BuildProfile, ClientMode, DependencyMarker, SubmitActionRequest, Target};
 
 #[tokio::test]
 async fn remote_daemon_serves_scan_endpoint_to_server() -> anyhow::Result<()> {
@@ -40,6 +40,7 @@ async fn remote_daemon_serves_scan_endpoint_to_server() -> anyhow::Result<()> {
         name: "remote-scan".into(),
         version: "1.0.0".into(),
         module_checksum: response.dependency.module_checksum.clone(),
+        profile: BuildProfile::Release,
         optimization: 2,
         target: Target::local(),
         source_artifact_id: Some(source_artifact.clone()),
@@ -77,6 +78,7 @@ async fn remote_daemon_serves_scan_endpoint_to_server() -> anyhow::Result<()> {
             env: Default::default(),
             inputs: vec![],
             outputs: vec!["out/cb.txt".into()],
+            profile: Some(BuildProfile::Release),
             optimization: Some(2),
             target: Some(Target::local()),
             priority: Some(0),

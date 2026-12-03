@@ -1,0 +1,24 @@
+bind = "127.0.0.1"
+port = 17890
+data_dir = "./data"
+start_local_worker = true
+worker_poll_ms = 100
+
+[settings]
+cache_limit_bytes = 53687091200       # 50 GiB
+trash_enabled = true
+trash_limit_bytes = 10737418240       # 10 GiB
+trash_retention_secs = 604800
+pin_enabled = true
+default_build_profile = "release"
+default_optimization = 3
+max_concurrent_actions = 10
+log_limit_bytes = 67108864            # 64 MiB
+log_keep_files = 3
+download_policy = "all"
+client_timeout_secs = 3600
+action_timeout_secs = 21600           # 6 hours
+max_action_retries = 1
+gc_interval_secs = 0
+monitor_interval_secs = 0
+alert_cache_percent = 95

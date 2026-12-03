@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::cache::{ArtifactKey, CacheUnit, Target};
+use crate::cache::{ArtifactKey, BuildProfile, CacheUnit, Target};
 use crate::model::ArtifactKind;
 
 /// Directories that never contribute to the checksum of a module.  Build
@@ -168,6 +168,7 @@ pub fn compute_action_key(
     env: &BTreeMap<String, String>,
     inputs: &[String],
     outputs: &[String],
+    profile: BuildProfile,
     optimization: u8,
     target: &Target,
 ) -> String {
@@ -184,6 +185,7 @@ pub fn compute_action_key(
     for output in outputs {
         hash_str(&mut hasher, output);
     }
+    hash_str(&mut hasher, profile.as_str());
     hasher.update([optimization]);
     hash_str(&mut hasher, &target.os);
     hash_str(&mut hasher, &target.arch);
@@ -196,6 +198,7 @@ pub fn cache_key_for(
     unit: CacheUnit,
     namespace: &str,
     hash: &str,
+    profile: BuildProfile,
     optimization: u8,
     target: Target,
 ) -> ArtifactKey {
@@ -208,6 +211,7 @@ pub fn cache_key_for(
             CacheUnit::BuildAction => ArtifactKind::BuildAction,
         },
         module_checksum: hash.to_string(),
+        profile,
         optimization,
         target,
         variant: Some(namespace.to_string()),
@@ -267,20 +271,46 @@ mod tests {
     fn action_key_changes_with_target_and_command() {
         let env = BTreeMap::from([("A".to_string(), "1".to_string())]);
         let target = Target::new("macos", "aarch64", "latest");
-        let key = compute_action_key("cc a.c", &env, &["a.c".into()], &["a.o".into()], 2, &target);
-        let other_opt =
-            compute_action_key("cc a.c", &env, &["a.c".into()], &["a.o".into()], 3, &target);
+        let key = compute_action_key(
+            "cc a.c",
+            &env,
+            &["a.c".into()],
+            &["a.o".into()],
+            BuildProfile::Release,
+            2,
+            &target,
+        );
+        let other_opt = compute_action_key(
+            "cc a.c",
+            &env,
+            &["a.c".into()],
+            &["a.o".into()],
+            BuildProfile::Release,
+            3,
+            &target,
+        );
         let other_target = Target::new("linux", "x86_64", "latest");
         let key2 = compute_action_key(
             "cc a.c",
             &env,
             &["a.c".into()],
             &["a.o".into()],
+            BuildProfile::Release,
             2,
             &other_target,
         );
+        let debug_key = compute_action_key(
+            "cc a.c",
+            &env,
+            &["a.c".into()],
+            &["a.o".into()],
+            BuildProfile::Debug,
+            2,
+            &target,
+        );
         assert_ne!(key, other_opt);
         assert_ne!(key, key2);
+        assert_ne!(key, debug_key);
         assert_eq!(key.len(), 64);
     }
 

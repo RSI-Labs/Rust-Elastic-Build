@@ -3,7 +3,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cache::{CacheUnit, Target};
+use crate::cache::{BuildProfile, CacheUnit, Target};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -170,6 +170,8 @@ pub struct ArtifactInfo {
     pub id: String,
     pub kind: ArtifactKind,
     pub module_checksum: Option<String>,
+    #[serde(default)]
+    pub profile: BuildProfile,
     pub optimization: u8,
     pub target: Target,
     pub variant: Option<String>,
@@ -312,6 +314,8 @@ pub struct AddDependencyRequest {
     pub name: String,
     pub version: String,
     #[serde(default)]
+    pub profile: Option<BuildProfile>,
+    #[serde(default)]
     pub optimization: Option<u8>,
     #[serde(default)]
     pub target: Option<Target>,
@@ -326,6 +330,8 @@ pub struct DependencyInfo {
     pub name: String,
     pub version: String,
     pub module_checksum: String,
+    #[serde(default)]
+    pub profile: BuildProfile,
     pub optimization: u8,
     pub target: Target,
     pub source: Option<ArtifactInfo>,
@@ -404,6 +410,8 @@ pub struct SubmitActionRequest {
     #[serde(default)]
     pub outputs: Vec<String>,
     #[serde(default)]
+    pub profile: Option<BuildProfile>,
+    #[serde(default)]
     pub optimization: Option<u8>,
     #[serde(default)]
     pub target: Option<Target>,
@@ -434,6 +442,8 @@ pub struct ActionInfo {
     pub cwd: Option<String>,
     pub env: BTreeMap<String, String>,
     pub outputs: Vec<String>,
+    #[serde(default)]
+    pub profile: BuildProfile,
     pub optimization: u8,
     pub target: Target,
     pub module_checksum: Option<String>,
@@ -506,6 +516,8 @@ pub struct CacheLookupRequest {
     /// The compiler key.  It may be a content hash or a semantic key.
     pub hash: String,
     #[serde(default)]
+    pub profile: Option<BuildProfile>,
+    #[serde(default)]
     pub optimization: Option<u8>,
     #[serde(default)]
     pub target: Option<Target>,
@@ -520,6 +532,8 @@ pub struct CacheEntryQuery {
     pub unit: CacheUnit,
     pub namespace: String,
     pub hash: String,
+    #[serde(default)]
+    pub profile: Option<BuildProfile>,
     #[serde(default)]
     pub optimization: Option<u8>,
     #[serde(default)]
@@ -599,6 +613,7 @@ pub struct RuntimeSettings {
     pub trash_limit_bytes: u64,
     pub trash_retention_secs: u64,
     pub pin_enabled: bool,
+    pub default_build_profile: BuildProfile,
     pub default_optimization: u8,
     pub max_concurrent_actions: usize,
     pub log_limit_bytes: u64,
@@ -630,7 +645,8 @@ impl Default for RuntimeSettings {
             trash_limit_bytes: 2 * 1024 * 1024 * 1024,
             trash_retention_secs: 7 * 24 * 60 * 60,
             pin_enabled: true,
-            default_optimization: 2,
+            default_build_profile: BuildProfile::Release,
+            default_optimization: 3,
             max_concurrent_actions: default_max_concurrent_actions(),
             log_limit_bytes: 16 * 1024 * 1024,
             log_keep_files: 3,
@@ -658,6 +674,8 @@ pub struct SettingsPatch {
     pub trash_retention_secs: Option<u64>,
     #[serde(default)]
     pub pin_enabled: Option<bool>,
+    #[serde(default)]
+    pub default_build_profile: Option<BuildProfile>,
     #[serde(default)]
     pub default_optimization: Option<u8>,
     #[serde(default)]
@@ -758,6 +776,7 @@ pub struct ServerStatus {
     pub pin_enabled: bool,
     pub trash_enabled: bool,
     pub download_policy: DownloadPolicy,
+    pub default_build_profile: BuildProfile,
     pub default_optimization: u8,
 }
 
@@ -782,6 +801,8 @@ pub struct DependencyMarker {
     pub name: String,
     pub version: String,
     pub module_checksum: String,
+    #[serde(default)]
+    pub profile: BuildProfile,
     pub optimization: u8,
     pub target: Target,
     pub source_artifact_id: Option<String>,
@@ -841,6 +862,8 @@ pub struct PinBody {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrebuiltBinaryQuery {
     #[serde(default)]
+    pub profile: Option<BuildProfile>,
+    #[serde(default)]
     pub optimization: Option<u8>,
     #[serde(default)]
     pub os: Option<String>,
@@ -858,6 +881,8 @@ pub struct PackagePublishQuery {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PackageBuildQuery {
+    #[serde(default)]
+    pub profile: Option<BuildProfile>,
     #[serde(default)]
     pub optimization: Option<u8>,
     #[serde(default)]

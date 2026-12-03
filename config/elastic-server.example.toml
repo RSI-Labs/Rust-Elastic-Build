@@ -19,7 +19,8 @@ trash_enabled = true
 trash_limit_bytes = 2147483648        # 2 GiB
 trash_retention_secs = 604800         # 7 days
 pin_enabled = true
-default_optimization = 2
+default_build_profile = "release"
+default_optimization = 3
 # max_concurrent_actions defaults to the number of logical CPU threads.
 # Uncomment to override:
 # max_concurrent_actions = 8

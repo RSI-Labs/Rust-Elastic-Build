@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use common::{make_package, BuildSpec, TestServer};
 use elastic_client::{AddOptions, ClientConfig, ElasticClient, MarkerStore};
-use elastic_core::{ArtifactKind, ArtifactState, ClientMode, FetchMode, RuntimeSettings, Target};
+use elastic_core::{
+    ArtifactKind, ArtifactState, BuildProfile, ClientMode, FetchMode, RuntimeSettings, Target,
+};
 
 const VERSION: &str = "1.0.0";
 const REPO_COUNT: usize = 5;
@@ -201,6 +203,7 @@ async fn add_app(
         .expect("app source")
         .clone();
     let options = AddOptions {
+        profile: BuildProfile::Release,
         optimization: Some(2),
         target: Some(Target::local()),
         pin: false,

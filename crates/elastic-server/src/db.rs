@@ -4,20 +4,20 @@ use std::time::Duration;
 
 use elastic_core::{
     ActionInfo, ActionStatus, ArtifactInfo, ArtifactKind, ArtifactLocation, ArtifactState,
-    ClientInfo, ClientMode, ClientRefInfo, ClientStatus, EventRecord, GcCandidate, GcReport,
-    GcRunRecord, LeaseInfo, PackageDependency, PackageInfo, PinInfo, RegisterClientRequest, Target,
-    WorkerInfo,
+    BuildProfile, ClientInfo, ClientMode, ClientRefInfo, ClientStatus, EventRecord, GcCandidate,
+    GcReport, GcRunRecord, LeaseInfo, PackageDependency, PackageInfo, PinInfo,
+    RegisterClientRequest, Target, WorkerInfo,
 };
 use r2d2::{Pool, PooledConnection};
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row};
 
 pub type DbResult<T> = rusqlite::Result<T>;
 
 const CLIENT_COLUMNS: &str = "id, repo_path, host_repo_path, mode, callback_url, os, arch, compiler_version, max_threads, status, registered_at, last_seen";
 const PACKAGE_COLUMNS: &str = "name, version, module_checksum, source_artifact_id, source_size, build_command, outputs, dependencies, created_at";
-const ARTIFACT_COLUMNS: &str = "id, kind, module_checksum, optimization, os, arch, compiler_version, variant, blob, size_bytes, rebuild_cost_ms, state, created_at, last_used_at, trashed_at, peak_refs, metadata";
-const ACTION_COLUMNS: &str = "id, action_key, status, client_id, command, cwd, env, outputs, optimization, os, arch, compiler_version, module_checksum, artifact_id, priority, threads, worker_id, created_at, started_at, finished_at, error, result_artifact_id, attempts, timeout_secs, callback_url, rebuild_cost_ms";
+const ARTIFACT_COLUMNS: &str = "id, kind, profile, module_checksum, optimization, os, arch, compiler_version, variant, blob, size_bytes, rebuild_cost_ms, state, created_at, last_used_at, trashed_at, peak_refs, metadata";
+const ACTION_COLUMNS: &str = "id, action_key, status, profile, client_id, command, cwd, env, outputs, optimization, os, arch, compiler_version, module_checksum, artifact_id, priority, threads, worker_id, created_at, started_at, finished_at, error, result_artifact_id, attempts, timeout_secs, callback_url, rebuild_cost_ms";
 
 #[derive(Clone, Debug)]
 pub struct ArtifactRecord {
@@ -133,6 +133,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS packages_checksum ON packages(module_checksum)
 CREATE TABLE IF NOT EXISTS artifacts (
     id TEXT PRIMARY KEY,
     kind TEXT NOT NULL,
+    profile TEXT NOT NULL,
     module_checksum TEXT,
     optimization INTEGER NOT NULL,
     os TEXT NOT NULL,
@@ -208,6 +209,7 @@ CREATE TABLE IF NOT EXISTS actions (
     id TEXT PRIMARY KEY,
     action_key TEXT NOT NULL,
     status TEXT NOT NULL,
+    profile TEXT NOT NULL,
     client_id TEXT,
     command TEXT NOT NULL,
     cwd TEXT,
@@ -286,6 +288,18 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 "#,
         )?;
+        // Additive migration for databases created before build profiles were
+        // introduced.  New databases already have these columns.
+        if !table_has_column(&connection, "artifacts", "profile")? {
+            connection.execute_batch(
+                "ALTER TABLE artifacts ADD COLUMN profile TEXT NOT NULL DEFAULT 'release'",
+            )?;
+        }
+        if !table_has_column(&connection, "actions", "profile")? {
+            connection.execute_batch(
+                "ALTER TABLE actions ADD COLUMN profile TEXT NOT NULL DEFAULT 'release'",
+            )?;
+        }
         Ok(())
     }
 
@@ -573,11 +587,12 @@ CREATE TABLE IF NOT EXISTS settings (
         let connection = self.conn()?;
         let changed = connection.execute(
             "INSERT OR IGNORE INTO artifacts
-             (id, kind, module_checksum, optimization, os, arch, compiler_version, variant, blob, size_bytes, rebuild_cost_ms, state, created_at, last_used_at, trashed_at, peak_refs, metadata)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+             (id, kind, profile, module_checksum, optimization, os, arch, compiler_version, variant, blob, size_bytes, rebuild_cost_ms, state, created_at, last_used_at, trashed_at, peak_refs, metadata)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 info.id,
                 info.kind.as_str(),
+                info.profile.as_str(),
                 info.module_checksum,
                 info.optimization as i64,
                 info.target.os,
@@ -604,8 +619,8 @@ CREATE TABLE IF NOT EXISTS settings (
         let connection = self.conn()?;
         connection.execute(
             "INSERT INTO artifacts
-             (id, kind, module_checksum, optimization, os, arch, compiler_version, variant, blob, size_bytes, rebuild_cost_ms, state, created_at, last_used_at, trashed_at, peak_refs, metadata)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             (id, kind, profile, module_checksum, optimization, os, arch, compiler_version, variant, blob, size_bytes, rebuild_cost_ms, state, created_at, last_used_at, trashed_at, peak_refs, metadata)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
              ON CONFLICT(id) DO UPDATE SET
                 blob = excluded.blob,
                 size_bytes = excluded.size_bytes,
@@ -617,6 +632,7 @@ CREATE TABLE IF NOT EXISTS settings (
             params![
                 info.id,
                 info.kind.as_str(),
+                info.profile.as_str(),
                 info.module_checksum,
                 info.optimization as i64,
                 info.target.os,
@@ -1189,12 +1205,13 @@ CREATE TABLE IF NOT EXISTS settings (
         let connection = self.conn()?;
         let changed = connection.execute(
             "INSERT OR IGNORE INTO actions
-             (id, action_key, status, client_id, command, cwd, env, outputs, optimization, os, arch, compiler_version, module_checksum, artifact_id, priority, threads, worker_id, created_at, started_at, finished_at, error, result_artifact_id, attempts, timeout_secs, callback_url, rebuild_cost_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+             (id, action_key, status, profile, client_id, command, cwd, env, outputs, optimization, os, arch, compiler_version, module_checksum, artifact_id, priority, threads, worker_id, created_at, started_at, finished_at, error, result_artifact_id, attempts, timeout_secs, callback_url, rebuild_cost_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             params![
                 action.id,
                 action.action_key,
                 action.status.as_str(),
+                action.profile.as_str(),
                 action.client_id,
                 action.command,
                 action.cwd,
@@ -1661,6 +1678,18 @@ CREATE TABLE IF NOT EXISTS settings (
     }
 }
 
+fn table_has_column(connection: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn client_from_row(row: &Row<'_>) -> rusqlite::Result<ClientInfo> {
     let mode: String = row.get(3)?;
     let status: String = row.get(9)?;
@@ -1699,28 +1728,31 @@ fn package_from_row(row: &Row<'_>) -> rusqlite::Result<PackageInfo> {
 
 fn artifact_from_row(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
     let kind: String = row.get(1)?;
-    let state: String = row.get(11)?;
-    let metadata: String = row.get(16)?;
-    let blob: Option<String> = row.get(8)?;
+    let profile: String = row.get(2)?;
+    let state: String = row.get(12)?;
+    let metadata: String = row.get(17)?;
+    let blob: Option<String> = row.get(9)?;
     let info = ArtifactInfo {
         id: row.get(0)?,
         kind: ArtifactKind::parse(&kind).ok_or_else(|| invalid_column("kind", &kind))?,
-        module_checksum: row.get(2)?,
-        optimization: row.get::<_, i64>(3)? as u8,
+        module_checksum: row.get(3)?,
+        profile: BuildProfile::parse(&profile)
+            .ok_or_else(|| invalid_column("profile", &profile))?,
+        optimization: row.get::<_, i64>(4)? as u8,
         target: Target::new(
-            row.get::<_, String>(4)?,
             row.get::<_, String>(5)?,
             row.get::<_, String>(6)?,
+            row.get::<_, String>(7)?,
         ),
-        variant: row.get(7)?,
-        size_bytes: row.get::<_, i64>(9)? as u64,
+        variant: row.get(8)?,
+        size_bytes: row.get::<_, i64>(10)? as u64,
         content_checksum: blob.clone(),
-        rebuild_cost_ms: row.get::<_, i64>(10)? as u64,
+        rebuild_cost_ms: row.get::<_, i64>(11)? as u64,
         state: ArtifactState::parse(&state).ok_or_else(|| invalid_column("state", &state))?,
-        created_at: row.get::<_, i64>(12)? as u64,
-        last_used_at: row.get::<_, i64>(13)? as u64,
-        trashed_at: row.get::<_, Option<i64>>(14)?.map(|value| value as u64),
-        peak_refs: row.get::<_, i64>(15)? as u64,
+        created_at: row.get::<_, i64>(13)? as u64,
+        last_used_at: row.get::<_, i64>(14)? as u64,
+        trashed_at: row.get::<_, Option<i64>>(15)?.map(|value| value as u64),
+        peak_refs: row.get::<_, i64>(16)? as u64,
         metadata: serde_json::from_str(&metadata).unwrap_or(serde_json::Value::Null),
         download_url: None,
     };
@@ -1729,37 +1761,40 @@ fn artifact_from_row(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
 
 fn action_from_row(row: &Row<'_>) -> rusqlite::Result<ActionInfo> {
     let status: String = row.get(2)?;
-    let env: String = row.get(6)?;
-    let outputs: String = row.get(7)?;
+    let profile: String = row.get(3)?;
+    let env: String = row.get(7)?;
+    let outputs: String = row.get(8)?;
     Ok(ActionInfo {
         id: row.get(0)?,
         action_key: row.get(1)?,
         status: ActionStatus::parse(&status),
-        client_id: row.get(3)?,
-        command: row.get(4)?,
-        cwd: row.get(5)?,
+        profile: BuildProfile::parse(&profile)
+            .ok_or_else(|| invalid_column("profile", &profile))?,
+        client_id: row.get(4)?,
+        command: row.get(5)?,
+        cwd: row.get(6)?,
         env: serde_json::from_str::<BTreeMap<String, String>>(&env).unwrap_or_default(),
         outputs: serde_json::from_str(&outputs).unwrap_or_default(),
-        optimization: row.get::<_, i64>(8)? as u8,
+        optimization: row.get::<_, i64>(9)? as u8,
         target: Target::new(
-            row.get::<_, String>(9)?,
             row.get::<_, String>(10)?,
             row.get::<_, String>(11)?,
+            row.get::<_, String>(12)?,
         ),
-        module_checksum: row.get(12)?,
-        artifact_id: row.get(13)?,
-        priority: row.get::<_, i64>(14)? as i32,
-        threads: row.get::<_, i64>(15)? as u32,
-        worker_id: row.get(16)?,
-        created_at: row.get::<_, i64>(17)? as u64,
-        started_at: row.get::<_, Option<i64>>(18)?.map(|value| value as u64),
-        finished_at: row.get::<_, Option<i64>>(19)?.map(|value| value as u64),
-        error: row.get(20)?,
-        result_artifact_id: row.get(21)?,
-        attempts: row.get::<_, i64>(22)? as u32,
-        timeout_secs: row.get::<_, i64>(23)? as u64,
-        callback_url: row.get(24)?,
-        rebuild_cost_ms: row.get::<_, i64>(25)? as u64,
+        module_checksum: row.get(13)?,
+        artifact_id: row.get(14)?,
+        priority: row.get::<_, i64>(15)? as i32,
+        threads: row.get::<_, i64>(16)? as u32,
+        worker_id: row.get(17)?,
+        created_at: row.get::<_, i64>(18)? as u64,
+        started_at: row.get::<_, Option<i64>>(19)?.map(|value| value as u64),
+        finished_at: row.get::<_, Option<i64>>(20)?.map(|value| value as u64),
+        error: row.get(21)?,
+        result_artifact_id: row.get(22)?,
+        attempts: row.get::<_, i64>(23)? as u32,
+        timeout_secs: row.get::<_, i64>(24)? as u64,
+        callback_url: row.get(25)?,
+        rebuild_cost_ms: row.get::<_, i64>(26)? as u64,
     })
 }
 

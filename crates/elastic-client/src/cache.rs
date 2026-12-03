@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use elastic_core::{compute_module_checksum, now_ms, ArtifactKey, ArtifactKind, Manifest, Target};
+use elastic_core::{
+    compute_module_checksum, now_ms, ArtifactKey, ArtifactKind, BuildProfile, Manifest, Target,
+};
 
 /// Client-side content-addressed cache.  Artifacts are stored by their
 /// deterministic artifact id and can be re-used completely offline.
@@ -15,6 +17,7 @@ pub struct LocalBuild {
     pub module_checksum: String,
     pub source_artifact_id: String,
     pub binary_artifact_id: Option<String>,
+    pub profile: BuildProfile,
     pub optimization: u8,
     pub target: Target,
     pub cache_hit: bool,
@@ -86,6 +89,7 @@ impl LocalCache {
     pub fn build_local(
         &self,
         source: &Path,
+        profile: BuildProfile,
         optimization: u8,
         target: Target,
     ) -> anyhow::Result<LocalBuild> {
@@ -100,6 +104,7 @@ impl LocalCache {
         let source_key = ArtifactKey::new(
             ArtifactKind::Source,
             module_checksum.clone(),
+            BuildProfile::Release,
             0,
             Target::portable(),
             Some("package-source".into()),
@@ -116,6 +121,7 @@ impl LocalCache {
                 module_checksum,
                 source_artifact_id,
                 binary_artifact_id: None,
+                profile,
                 optimization,
                 target,
                 cache_hit: true,
@@ -125,6 +131,7 @@ impl LocalCache {
         let binary_key = ArtifactKey::new(
             ArtifactKind::Binary,
             module_checksum.clone(),
+            profile,
             optimization,
             target.clone(),
             Some("package-build".into()),
@@ -135,6 +142,7 @@ impl LocalCache {
                 module_checksum,
                 source_artifact_id,
                 binary_artifact_id: Some(binary_artifact_id),
+                profile,
                 optimization,
                 target,
                 cache_hit: true,
@@ -147,6 +155,7 @@ impl LocalCache {
             .arg("-c")
             .arg(&build.command)
             .current_dir(source)
+            .env("ELASTIC_BUILD_PROFILE", profile.to_string())
             .env("ELASTIC_OPT_LEVEL", optimization.to_string())
             .env("ELASTIC_TARGET_OS", &target.os)
             .env("ELASTIC_TARGET_ARCH", &target.arch)
@@ -169,6 +178,7 @@ impl LocalCache {
             module_checksum,
             source_artifact_id,
             binary_artifact_id: Some(binary_artifact_id),
+            profile,
             optimization,
             target,
             cache_hit: false,

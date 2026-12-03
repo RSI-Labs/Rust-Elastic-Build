@@ -6,6 +6,9 @@
 > 同一构建只执行一次；缓存是否保留由引用图、Pin、Lease、磁盘和重建成本共同决定。
 >
 > 仅支持 macOS / Linux；Build Action 通过 `/bin/sh -c` 执行。
+>
+> 新构建默认 **release profile**、**optimization 3（最大）**；debug 和 release
+> 使用不同的 artifact/cache key，source 仍然共享。
 
 ## 1. 全局组件
 
@@ -101,15 +104,15 @@ sequenceDiagram
     S->>B: 保存 source blob
     S->>DB: packages + source artifact + refs
 
-    A->>S: add dependency(name@version, opt, target)
+    A->>S: add dependency(name@version, profile, opt, target)
     S->>DB: 解析依赖图 / 记录 client_refs
-    S->>S: artifact key = module + opt + os/arch/compiler
+    S->>S: artifact key = module + profile + opt + os/arch/compiler
     S->>Q: enqueue action_key（已存在则复用）
     Q-->>S: 已有 running/succeeded action 时直接共享
 
     W->>Q: lease next action
     W->>B: 下载 source + dependency bundles
-    W->>W: /bin/sh -c build.command + ELASTIC_* 环境
+    W->>W: /bin/sh -c build.command + ELASTIC_BUILD_PROFILE/OPT_LEVEL 等环境
     W->>B: 上传 output bundle
     W->>S: complete(success)
     S->>DB: artifact = live / result_artifact_id
@@ -118,7 +121,7 @@ sequenceDiagram
     A->>S: download source/binary
     A->>A: 写入 local cache + marker
     A->>S: report artifact_locations
-    Note over A,S: 另一个 Agent 使用相同 opt/target 时命中同一 artifact_id，不再编译
+    Note over A,S: 另一个 Agent 使用相同 profile/opt/target 时命中同一 artifact_id，不再编译
 ```
 
 ## 4. GC 决策流程
@@ -173,7 +176,8 @@ Retention score 的权重（从高到低）：
 artifact_key = unit
              + namespace
              + compiler key / content hash
-             + optimization (0..3)
+             + build profile (release | debug)
+             + optimization (0..3, default 3)
              + OS + CPU arch + compiler version
              + variant
 SHA-256(artifact_key) -> deterministic artifact id
@@ -189,17 +193,18 @@ SHA-256(artifact_key) -> deterministic artifact id
 | `generic_instance` | 泛型单态化实例 |
 | `build_action` | 任意 build action 输出 |
 
-Package binary 的 key 使用 `module checksum + optimization + target`，所以：
+Package binary 的 key 使用 `module checksum + build profile + optimization + target`，所以：
 
-- 同源码、同 opt、同平台的多个 Agent 共享同一个 binary。
-- 不同 opt 或不同 OS/arch/compiler 会生成新的 artifact，但 source 仍然共享。
+- 同源码、同 profile、同 opt、同平台的多个 Agent 共享同一个 binary。
+- 不同 profile、不同 opt 或不同 OS/arch/compiler 会生成新的 artifact，但 source 仍然共享。
+- 默认 profile 是 `release`，默认 optimization 是 `3`（最大）。
 
 ## 7. 代码地图
 
 | 路径 | 内容 |
 | --- | --- |
 | `crates/elastic-core/src/checksum.rs` | module/file/function/interface/generic/action checksum |
-| `crates/elastic-core/src/cache.rs` | `Target`、`CacheUnit`、`ArtifactKey` |
+| `crates/elastic-core/src/cache.rs` | `BuildProfile`、`Target`、`CacheUnit`、`ArtifactKey` |
 | `crates/elastic-core/src/archive.rs` | 确定性 source/bundle tar.gz，安全解压 |
 | `crates/elastic-core/src/gc.rs` | retention score、victim 选择 |
 | `crates/elastic-server/src/service.rs` | 注册/发布/依赖/action/cache/pin/lease/location/scan/delete |

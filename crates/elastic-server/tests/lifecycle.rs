@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use common::{make_package, BuildSpec, TestServer};
 use elastic_client::MarkerStore;
-use elastic_core::{ClientMode, DependencyMarker, FetchMode, RuntimeSettings, Target};
+use elastic_core::{
+    BuildProfile, ClientMode, DependencyMarker, FetchMode, RuntimeSettings, Target,
+};
 use serde_json::{json, Value};
 
 fn simple_package(root: &std::path::Path, name: &str) -> std::path::PathBuf {
@@ -338,6 +340,7 @@ async fn local_repository_scan_reconciles_markers_and_restores_artifacts() -> an
         name: "scan-pkg".into(),
         version: "1.0.0".into(),
         module_checksum: response.dependency.module_checksum.clone(),
+        profile: BuildProfile::Release,
         optimization: 2,
         target: Target::local(),
         source_artifact_id: Some(source_artifact.id.clone()),
@@ -781,6 +784,7 @@ async fn docker_client_scans_the_host_repository_path() -> anyhow::Result<()> {
         name: "docker-scan".into(),
         version: "1.0.0".into(),
         module_checksum: dependency.dependency.module_checksum.clone(),
+        profile: BuildProfile::Release,
         optimization: 2,
         target: Target::local(),
         source_artifact_id: Some(source_id.clone()),

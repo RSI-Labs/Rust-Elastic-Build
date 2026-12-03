@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{extract_artifact, make_package, BuildSpec, TestServer};
-use elastic_core::{ClientMode, FetchMode, Target};
+use elastic_core::{ActionStatus, BuildProfile, ClientMode, FetchMode, Target};
 use serde_json::json;
 
 #[tokio::test]
@@ -22,19 +22,22 @@ async fn health_dashboard_settings_and_metrics() -> anyhow::Result<()> {
     let status: serde_json::Value = server.get_json("/api/v1/status").await?;
     assert_eq!(status["clients_total"], 0);
     assert_eq!(status["packages"], 0);
-    assert_eq!(status["default_optimization"], 2);
+    assert_eq!(status["default_optimization"], 3);
+    assert_eq!(status["default_build_profile"], "release");
 
     let settings = server
         .patch_settings(json!({
             "cache_limit_bytes": 4096,
             "pin_enabled": false,
             "default_optimization": 1,
+            "default_build_profile": "debug",
             "download_policy": "local_platform"
         }))
         .await?;
     assert_eq!(settings.cache_limit_bytes, 4096);
     assert!(!settings.pin_enabled);
     assert_eq!(settings.default_optimization, 1);
+    assert_eq!(settings.default_build_profile, BuildProfile::Debug);
 
     let metrics = server.raw_get("/metrics").await?.text().await?;
     assert!(metrics.contains("elastic_live_bytes"));
@@ -249,6 +252,7 @@ async fn dependency_build_once_shared_by_many_clients() -> anyhow::Result<()> {
                 &elastic_core::AddDependencyRequest {
                     name: "shared".into(),
                     version: "1.0.0".into(),
+                    profile: Some(BuildProfile::Release),
                     optimization: Some(2),
                     target: Some(target),
                     pin: false,
@@ -648,6 +652,132 @@ async fn client_os_arch_compiler_become_dependency_defaults() -> anyhow::Result<
     assert_eq!(
         std::fs::read_to_string(extracted.join("target/platform.txt"))?.trim(),
         "linux-x86_64-clang-18"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn build_profile_defaults_and_debug_release_are_separate_cache_entries() -> anyhow::Result<()>
+{
+    let server = TestServer::start().await;
+    let root = tempfile::tempdir()?;
+    let ledger = root.path().join("profile-ledger.txt");
+    let source = make_package(
+        root.path(),
+        "profiled",
+        "1.0.0",
+        Some(BuildSpec::new(
+            format!(
+                "printf '%s %s\\n' \"$ELASTIC_BUILD_PROFILE\" \"$ELASTIC_OPT_LEVEL\" >> '{}'\nmkdir -p target\nprintf 'profile=%s opt=%s\\n' \"$ELASTIC_BUILD_PROFILE\" \"$ELASTIC_OPT_LEVEL\" > target/profile.txt\n",
+                ledger.display()
+            ),
+            &["target/profile.txt"],
+        )),
+        &[],
+    );
+    server.publish("profiled", "1.0.0", &source).await?;
+    let repo = tempfile::tempdir()?;
+    server
+        .register("profile-client", ClientMode::Native, repo.path(), None)
+        .await?;
+
+    let default_add = server
+        .api
+        .add_dependency(
+            "profile-client",
+            &elastic_core::AddDependencyRequest {
+                name: "profiled".into(),
+                version: "1.0.0".into(),
+                profile: None,
+                optimization: None,
+                target: Some(Target::local()),
+                pin: false,
+                fetch: FetchMode::Both,
+            },
+        )
+        .await?;
+    for action in &default_add.actions {
+        let finished = elastic_client::client::wait_for_action(&server.api, &action.id, 30).await?;
+        assert_eq!(finished.status, ActionStatus::Succeeded);
+    }
+    let default_add = server
+        .api
+        .add_dependency(
+            "profile-client",
+            &elastic_core::AddDependencyRequest {
+                name: "profiled".into(),
+                version: "1.0.0".into(),
+                profile: None,
+                optimization: None,
+                target: Some(Target::local()),
+                pin: false,
+                fetch: FetchMode::Both,
+            },
+        )
+        .await?;
+    assert_eq!(default_add.dependency.profile, BuildProfile::Release);
+    assert_eq!(default_add.dependency.optimization, 3);
+    let release_binary = default_add.dependency.binary.as_ref().unwrap();
+    assert_eq!(release_binary.profile, BuildProfile::Release);
+    assert_eq!(release_binary.optimization, 3);
+    let release_bytes = server.api.download_artifact(&release_binary.id).await?;
+    let (_temp, extracted) = extract_artifact(&release_bytes);
+    assert_eq!(
+        std::fs::read_to_string(extracted.join("target/profile.txt"))?.trim(),
+        "profile=release opt=3"
+    );
+
+    let debug_add = server
+        .api
+        .add_dependency(
+            "profile-client",
+            &elastic_core::AddDependencyRequest {
+                name: "profiled".into(),
+                version: "1.0.0".into(),
+                profile: Some(BuildProfile::Debug),
+                optimization: Some(1),
+                target: Some(Target::local()),
+                pin: false,
+                fetch: FetchMode::Both,
+            },
+        )
+        .await?;
+    for action in &debug_add.actions {
+        let finished = elastic_client::client::wait_for_action(&server.api, &action.id, 30).await?;
+        assert_eq!(finished.status, ActionStatus::Succeeded);
+    }
+    let debug_add = server
+        .api
+        .add_dependency(
+            "profile-client",
+            &elastic_core::AddDependencyRequest {
+                name: "profiled".into(),
+                version: "1.0.0".into(),
+                profile: Some(BuildProfile::Debug),
+                optimization: Some(1),
+                target: Some(Target::local()),
+                pin: false,
+                fetch: FetchMode::Both,
+            },
+        )
+        .await?;
+    assert_eq!(debug_add.dependency.profile, BuildProfile::Debug);
+    assert_eq!(debug_add.dependency.optimization, 1);
+    let debug_binary = debug_add.dependency.binary.as_ref().unwrap();
+    assert_eq!(debug_binary.profile, BuildProfile::Debug);
+    assert_ne!(debug_binary.id, release_binary.id);
+    let debug_bytes = server.api.download_artifact(&debug_binary.id).await?;
+    let (_temp, extracted) = extract_artifact(&debug_bytes);
+    assert_eq!(
+        std::fs::read_to_string(extracted.join("target/profile.txt"))?.trim(),
+        "profile=debug opt=1"
+    );
+
+    let runs = std::fs::read_to_string(&ledger)?;
+    assert_eq!(
+        runs.lines().count(),
+        2,
+        "release and debug must each build once"
     );
     Ok(())
 }

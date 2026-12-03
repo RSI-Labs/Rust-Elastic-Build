@@ -128,9 +128,10 @@
 <text x="1654" y="296" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">unit = file · function · module_interface</text>
 <text x="1654" y="320" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">        generic_instance · build_action</text>
 <text x="1654" y="344" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">namespace + compiler key (hash)</text>
-<text x="1654" y="368" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">optimization · OS · arch · compiler</text>
-<text x="1654" y="392" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">SHA-256 → deterministic artifact id</text>
-<text x="1654" y="416" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">package binary: module + opt + target</text>
+<text x="1654" y="368" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">profile · optimization · OS · arch · compiler</text>
+<text x="1654" y="392" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">default: release · opt 3 (max)</text>
+<text x="1654" y="416" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">SHA-256 → deterministic artifact id</text>
+<text x="1654" y="440" font-family="Hiragino Sans GB" font-size="16" font-weight="400" fill="#334155" text-anchor="start" opacity="1">package binary: module + profile + opt + target</text>
 <rect x="1630" y="520" width="425" height="270" rx="16" fill="#f0fdf4" stroke="#15803d" stroke-width="1.4" filter="url(#shadow)"/>
 <rect x="1630" y="534" width="6" height="242" rx="3" fill="#15803d"/>
 <text x="1654" y="556" font-family="Hiragino Sans GB" font-size="22" font-weight="700" fill="#15803d" text-anchor="start" opacity="1">Remote Build Workers</text>

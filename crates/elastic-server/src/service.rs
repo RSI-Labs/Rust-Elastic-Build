@@ -6,12 +6,13 @@ use std::time::Duration;
 use elastic_core::{
     compute_action_key, compute_module_checksum, now_ms, AddDependencyRequest,
     AddDependencyResponse, AddRefRequest, ArtifactDetail, ArtifactInfo, ArtifactKey, ArtifactKind,
-    ArtifactLocation, ArtifactState, BuildPackageResponse, CacheEntryQuery, CacheLookupRequest,
-    ClientDeleteResponse, ClientInfo, DependencyInfo, DependencyMarker, DependencyRefInfo,
-    DownloadPolicy, GcRequest, LeaseInfo, LeaseRequest, LocationValidation, Manifest,
-    PackageBuildQuery, PackageDependency, PackageInfo, PinInfo, PinRequest, PrebuiltBinaryQuery,
-    RegisterClientRequest, RemoveDependencyResponse, ReportLocationsRequest, ScanPayload,
-    ScanResult, SubmitActionRequest, SubmitActionResponse, Target, WorkerArtifactUploadResponse,
+    ArtifactLocation, ArtifactState, BuildPackageResponse, BuildProfile, CacheEntryQuery,
+    CacheLookupRequest, ClientDeleteResponse, ClientInfo, DependencyInfo, DependencyMarker,
+    DependencyRefInfo, DownloadPolicy, GcRequest, LeaseInfo, LeaseRequest, LocationValidation,
+    Manifest, PackageBuildQuery, PackageDependency, PackageInfo, PinInfo, PinRequest,
+    PrebuiltBinaryQuery, RegisterClientRequest, RemoveDependencyResponse, ReportLocationsRequest,
+    ScanPayload, ScanResult, SubmitActionRequest, SubmitActionResponse, Target,
+    WorkerArtifactUploadResponse,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -31,16 +32,23 @@ pub fn source_key(module_checksum: &str) -> ArtifactKey {
     ArtifactKey::new(
         ArtifactKind::Source,
         module_checksum,
+        BuildProfile::Release, // source is shared between debug and release
         0,
         Target::portable(),
         Some(SOURCE_VARIANT.to_string()),
     )
 }
 
-pub fn binary_key(module_checksum: &str, optimization: u8, target: &Target) -> ArtifactKey {
+pub fn binary_key(
+    module_checksum: &str,
+    profile: BuildProfile,
+    optimization: u8,
+    target: &Target,
+) -> ArtifactKey {
     ArtifactKey::new(
         ArtifactKind::Binary,
         module_checksum,
+        profile,
         optimization,
         target.clone(),
         Some(BINARY_VARIANT.to_string()),
@@ -61,6 +69,7 @@ fn make_artifact(
             id: key.id(),
             kind: key.kind,
             module_checksum: Some(key.module_checksum.clone()),
+            profile: key.profile,
             optimization: key.optimization,
             target: key.target.clone(),
             variant: key.variant.clone(),
@@ -399,9 +408,9 @@ pub fn publish_prebuilt_binary(
     if bytes.is_empty() {
         return Err(ApiError::bad_request("binary archive is empty"));
     }
-    let optimization = query
-        .optimization
-        .unwrap_or_else(|| state.settings_snapshot().default_optimization);
+    let settings = state.settings_snapshot();
+    let profile = query.profile.unwrap_or(settings.default_build_profile);
+    let optimization = query.optimization.unwrap_or(settings.default_optimization);
     if optimization > 3 {
         return Err(ApiError::bad_request(
             "optimization must be between 0 and 3",
@@ -417,7 +426,7 @@ pub fn publish_prebuilt_binary(
         .store
         .put(bytes)
         .map_err(|err| ApiError::internal(format!("store binary: {err}")))?;
-    let key = binary_key(&package.module_checksum, optimization, &target);
+    let key = binary_key(&package.module_checksum, profile, optimization, &target);
     let record = make_artifact(
         &key,
         ArtifactState::Live,
@@ -427,6 +436,7 @@ pub fn publish_prebuilt_binary(
         json!({
             "package_name": package.name,
             "package_version": package.version,
+            "profile": profile,
             "prebuilt": true,
             "outputs": [],
         }),
@@ -444,7 +454,7 @@ pub fn publish_prebuilt_binary(
     state.log(
         "artifact",
         format!("registered prebuilt binary for {name}@{version}"),
-        json!({ "artifact_id": record.info.id, "optimization": optimization, "target": target }),
+        json!({ "artifact_id": record.info.id, "profile": profile, "optimization": optimization, "target": target }),
     );
     Ok(info(state, &record))
 }
@@ -457,6 +467,7 @@ pub fn build_package(
 ) -> ServiceResult<BuildPackageResponse> {
     let package = get_package(state, name, version)?;
     let settings = state.settings_snapshot();
+    let profile = query.profile.unwrap_or(settings.default_build_profile);
     let optimization = query.optimization.unwrap_or(settings.default_optimization);
     if optimization > 3 {
         return Err(ApiError::bad_request(
@@ -484,6 +495,7 @@ pub fn build_package(
     let ensured = ensure_package_binary(
         state,
         &package,
+        profile,
         optimization,
         &target,
         None,
@@ -598,6 +610,7 @@ fn ensure_placeholder(
 fn ensure_package_binary(
     state: &AppState,
     package: &PackageInfo,
+    profile: BuildProfile,
     optimization: u8,
     target: &Target,
     callback_url: Option<String>,
@@ -618,6 +631,7 @@ fn ensure_package_binary(
     let result = ensure_package_binary_inner(
         state,
         package,
+        profile,
         optimization,
         target,
         callback_url,
@@ -633,6 +647,7 @@ fn ensure_package_binary(
 fn ensure_package_binary_inner(
     state: &AppState,
     package: &PackageInfo,
+    profile: BuildProfile,
     optimization: u8,
     target: &Target,
     callback_url: Option<String>,
@@ -640,7 +655,7 @@ fn ensure_package_binary_inner(
     visiting: &mut Vec<String>,
     now: u64,
 ) -> ServiceResult<EnsuredBinary> {
-    let key = binary_key(&package.module_checksum, optimization, target);
+    let key = binary_key(&package.module_checksum, profile, optimization, target);
     let id = key.id();
     if let Some(mut record) = state
         .db
@@ -698,6 +713,7 @@ fn ensure_package_binary_inner(
             let ensured = ensure_package_binary(
                 state,
                 &dep_package,
+                profile,
                 optimization,
                 target,
                 callback_url.clone(),
@@ -758,6 +774,8 @@ fn ensure_package_binary_inner(
     let metadata = json!({
         "package_name": package.name,
         "package_version": package.version,
+        "profile": profile,
+        "optimization": optimization,
         "outputs": outputs,
         "dependencies": package.dependencies,
     });
@@ -772,6 +790,7 @@ fn ensure_package_binary_inner(
     let mut env = BTreeMap::new();
     env.insert("ELASTIC_PACKAGE_NAME".into(), package.name.clone());
     env.insert("ELASTIC_PACKAGE_VERSION".into(), package.version.clone());
+    env.insert("ELASTIC_BUILD_PROFILE".into(), profile.to_string());
     env.insert("ELASTIC_OPT_LEVEL".into(), optimization.to_string());
     env.insert("ELASTIC_TARGET_OS".into(), target.os.clone());
     env.insert("ELASTIC_TARGET_ARCH".into(), target.arch.clone());
@@ -783,7 +802,15 @@ fn ensure_package_binary_inner(
     for dependency in &package.dependencies {
         inputs.push(format!("{}@{}", dependency.name, dependency.version));
     }
-    let action_key = compute_action_key(&command, &env, &inputs, &outputs, optimization, target);
+    let action_key = compute_action_key(
+        &command,
+        &env,
+        &inputs,
+        &outputs,
+        profile,
+        optimization,
+        target,
+    );
 
     if let Some(action) = state
         .db
@@ -852,6 +879,7 @@ fn ensure_package_binary_inner(
         cwd: None,
         env,
         outputs,
+        profile,
         optimization,
         target: target.clone(),
         module_checksum: Some(package.module_checksum.clone()),
@@ -936,6 +964,7 @@ pub fn add_dependency(
     let package = get_package(state, &request.name, &request.version)?;
     let _ = state.db.heartbeat(client_id, now_ms());
     let settings = state.settings_snapshot();
+    let profile = request.profile.unwrap_or(settings.default_build_profile);
     let optimization = request
         .optimization
         .unwrap_or(settings.default_optimization);
@@ -968,6 +997,7 @@ pub fn add_dependency(
         let ensured = ensure_package_binary(
             state,
             &package,
+            profile,
             optimization,
             &target,
             client.callback_url.clone(),
@@ -1037,6 +1067,7 @@ pub fn add_dependency(
             "client_id": client_id,
             "name": package.name,
             "version": package.version,
+            "profile": profile,
             "optimization": optimization,
             "target": target,
             "state": state_label,
@@ -1048,6 +1079,7 @@ pub fn add_dependency(
             name: package.name,
             version: package.version,
             module_checksum: package.module_checksum,
+            profile,
             optimization,
             target,
             source: Some(info(state, &source)),
@@ -1224,6 +1256,7 @@ pub fn submit_action(
         return Err(ApiError::bad_request("action command must not be empty"));
     }
     let settings = state.settings_snapshot();
+    let profile = request.profile.unwrap_or(settings.default_build_profile);
     let optimization = request
         .optimization
         .unwrap_or(settings.default_optimization);
@@ -1259,6 +1292,7 @@ pub fn submit_action(
         &request.env,
         &inputs,
         &request.outputs,
+        profile,
         optimization,
         &target,
     );
@@ -1315,6 +1349,7 @@ pub fn submit_action(
     let artifact_key = ArtifactKey::new(
         ArtifactKind::ActionOutput,
         action_key.clone(),
+        profile,
         optimization,
         target.clone(),
         request.artifact_variant.clone(),
@@ -1348,6 +1383,7 @@ pub fn submit_action(
         cwd: request.cwd.clone(),
         env: request.env.clone(),
         outputs: request.outputs.clone(),
+        profile,
         optimization,
         target,
         module_checksum: request.module_checksum.clone(),
@@ -1716,6 +1752,7 @@ fn cache_artifact_key_from_query(
     ArtifactKey::new(
         query.unit.artifact_kind(),
         query.hash.clone(),
+        query.profile.unwrap_or(settings.default_build_profile),
         query.optimization.unwrap_or(settings.default_optimization),
         target_from_parts(
             query.os.clone(),
@@ -1802,6 +1839,7 @@ pub fn lookup_cache_entry(
     let key = ArtifactKey::new(
         request.unit.artifact_kind(),
         request.hash.clone(),
+        request.profile.unwrap_or(settings.default_build_profile),
         optimization,
         target,
         Some(request.namespace.clone()),
@@ -2498,7 +2536,13 @@ pub async fn scan_client(state: &AppState, client_id: &str) -> ServiceResult<Sca
             added += 1;
         }
         let binary_id = marker.binary_artifact_id.clone().unwrap_or_else(|| {
-            binary_key(&marker.module_checksum, marker.optimization, &marker.target).id()
+            binary_key(
+                &marker.module_checksum,
+                marker.profile,
+                marker.optimization,
+                &marker.target,
+            )
+            .id()
         });
         if let Some(record) = state
             .db

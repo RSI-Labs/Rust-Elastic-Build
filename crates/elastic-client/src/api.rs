@@ -2,11 +2,11 @@ use std::time::Duration;
 
 use elastic_core::{
     ActionCompleteRequest, ActionInfo, AddDependencyRequest, AddDependencyResponse, ApiErrorBody,
-    ArtifactDetail, ArtifactInfo, ArtifactLocation, CacheEntryQuery, CacheLookupRequest,
-    ClientInfo, DependencyRefInfo, GcReport, LocationValidation, MonitorSnapshot, PackageInfo,
-    PinRequest, PinResponse, RegisterClientRequest, RemoveDependencyResponse,
-    ReportLocationsRequest, ScanResult, SubmitActionRequest, SubmitActionResponse, Target,
-    WorkerArtifactUploadResponse, WorkerInfo,
+    ArtifactDetail, ArtifactInfo, ArtifactLocation, BuildProfile, CacheEntryQuery,
+    CacheLookupRequest, ClientInfo, DependencyRefInfo, GcReport, LocationValidation,
+    MonitorSnapshot, PackageInfo, PinRequest, PinResponse, RegisterClientRequest,
+    RemoveDependencyResponse, ReportLocationsRequest, ScanResult, SubmitActionRequest,
+    SubmitActionResponse, Target, WorkerArtifactUploadResponse, WorkerInfo,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -243,15 +243,17 @@ impl ApiClient {
         &self,
         name: &str,
         version: &str,
+        profile: BuildProfile,
         optimization: u8,
         target: &Target,
     ) -> Result<Value, ClientError> {
         self.json(
             reqwest::Method::POST,
             &format!(
-                "/api/v1/packages/{}/{}/build?optimization={}&os={}&arch={}&compiler_version={}",
+                "/api/v1/packages/{}/{}/build?profile={}&optimization={}&os={}&arch={}&compiler_version={}",
                 encode(name),
                 encode(version),
+                profile.as_str(),
                 optimization,
                 encode(&target.os),
                 encode(&target.arch),
@@ -376,8 +378,11 @@ impl ApiClient {
             query.unit.as_str(),
             encode(&query.namespace),
             encode(&query.hash),
-            query.optimization.unwrap_or(0)
+            query.optimization.unwrap_or(3)
         );
+        if let Some(profile) = query.profile {
+            query_string.push_str(&format!("&profile={}", profile.as_str()));
+        }
         if let Some(os) = &query.os {
             query_string.push_str(&format!("&os={}", encode(os)));
         }

@@ -18,8 +18,8 @@ pub use archive::{
     create_bundle_from_paths, create_tar_gz_from_dir, extract_tar_gz, list_bundle_files,
 };
 pub use cache::{
-    artifact_id_for, ArtifactKey, CacheUnit, Target, DEFAULT_COMPILER_VERSION, PORTABLE_ARCH,
-    PORTABLE_OS,
+    artifact_id_for, ArtifactKey, BuildProfile, CacheUnit, Target, DEFAULT_COMPILER_VERSION,
+    PORTABLE_ARCH, PORTABLE_OS,
 };
 pub use checksum::{
     compute_action_key, compute_file_checksum, compute_function_checksum,

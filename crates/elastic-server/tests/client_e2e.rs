@@ -2,7 +2,7 @@ mod common;
 
 use common::TestServer;
 use elastic_client::{AddOptions, ClientConfig, ElasticClient, MarkerStore};
-use elastic_core::{ClientMode, FetchMode};
+use elastic_core::{BuildProfile, ClientMode, FetchMode};
 
 #[tokio::test]
 async fn high_level_client_uploads_builds_fetches_and_removes() -> anyhow::Result<()> {
@@ -32,6 +32,7 @@ async fn high_level_client_uploads_builds_fetches_and_removes() -> anyhow::Resul
     let client = ElasticClient::new(config)?;
     client.register().await?;
     let options = AddOptions {
+        profile: BuildProfile::Release,
         optimization: Some(2),
         target: Some(elastic_core::Target::local()),
         pin: false,

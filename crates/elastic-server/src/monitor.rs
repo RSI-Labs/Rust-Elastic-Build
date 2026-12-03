@@ -35,6 +35,7 @@ pub fn status(state: &AppState) -> Result<ServerStatus, crate::error::ApiError> 
         pin_enabled: settings.pin_enabled,
         trash_enabled: settings.trash_enabled,
         download_policy: settings.download_policy,
+        default_build_profile: settings.default_build_profile,
         default_optimization: settings.default_optimization,
     })
 }

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use elastic_client::{ApiClient, ClientError};
 use elastic_core::{
-    ActionStatus, AddDependencyRequest, AddDependencyResponse, ClientInfo, ClientMode, FetchMode,
-    PackageInfo, RegisterClientRequest, RuntimeSettings, Target,
+    ActionStatus, AddDependencyRequest, AddDependencyResponse, BuildProfile, ClientInfo,
+    ClientMode, FetchMode, PackageInfo, RegisterClientRequest, RuntimeSettings, Target,
 };
 use elastic_server::Config;
 use serde::de::DeserializeOwned;
@@ -129,6 +129,7 @@ impl TestServer {
                 &AddDependencyRequest {
                     name: name.to_string(),
                     version: version.to_string(),
+                    profile: Some(BuildProfile::Release),
                     optimization,
                     target,
                     pin,

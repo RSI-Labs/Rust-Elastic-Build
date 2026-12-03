@@ -7,7 +7,8 @@ use std::sync::{Arc, Mutex};
 use common::{make_package, BuildSpec, TestServer};
 use elastic_client::{AddOptions, ClientConfig, ElasticClient, MarkerStore};
 use elastic_core::{
-    ActionStatus, ArtifactKind, ArtifactState, ClientMode, FetchMode, RuntimeSettings, Target,
+    ActionStatus, ArtifactKind, ArtifactState, BuildProfile, ClientMode, FetchMode,
+    RuntimeSettings, Target,
 };
 
 const VERSION: &str = "1.0.0";
@@ -177,6 +178,7 @@ async fn multi_repo_overlapping_crates_and_packages_build_exactly_once() -> anyh
         let client = client.clone();
         let source = app_sources[index].clone();
         let options = AddOptions {
+            profile: BuildProfile::Release,
             optimization: Some(2),
             target: Some(Target::local()),
             pin: false,
@@ -319,6 +321,7 @@ async fn multi_repo_overlapping_crates_and_packages_build_exactly_once() -> anyh
         let (app_name, _) = APPS[index];
         let client = client.clone();
         let options = AddOptions {
+            profile: BuildProfile::Release,
             optimization: Some(2),
             target: Some(Target::local()),
             pin: false,

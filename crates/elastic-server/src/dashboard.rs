@@ -72,6 +72,7 @@ pub async fn render(_state: &AppState) -> String {
       <input name="name" placeholder="package" required>
       <input name="version" placeholder="version" required>
       <input name="optimization" type="number" min="0" max="3" placeholder="opt">
+      <select name="profile"><option>release</option><option>debug</option></select>
       <label><input name="pin" type="checkbox"> pin</label>
       <button class="primary">Add</button>
     </form>
@@ -86,7 +87,7 @@ pub async fn render(_state: &AppState) -> String {
 
   <section>
     <h2>Build Queue</h2>
-    <div class="scroll"><table id="actions"><thead><tr><th>Action</th><th>Status</th><th>Opt</th><th>Target</th><th>Error</th></tr></thead><tbody></tbody></table></div>
+    <div class="scroll"><table id="actions"><thead><tr><th>Action</th><th>Status</th><th>Profile</th><th>Opt</th><th>Target</th><th>Error</th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <section>
@@ -97,7 +98,7 @@ pub async fn render(_state: &AppState) -> String {
       <button class="primary">Pin</button>
       <button type="button" id="unpin-button">Unpin</button>
     </form>
-    <div class="scroll" style="margin-top:10px"><table id="artifacts"><thead><tr><th>Artifact</th><th>Kind</th><th>Opt</th><th>Size</th><th>Download</th></tr></thead><tbody></tbody></table></div>
+    <div class="scroll" style="margin-top:10px"><table id="artifacts"><thead><tr><th>Artifact</th><th>Kind</th><th>Profile</th><th>Opt</th><th>Size</th><th>Download</th></tr></thead><tbody></tbody></table></div>
   </section>
 
   <section>
@@ -117,6 +118,7 @@ pub async fn render(_state: &AppState) -> String {
       <label>Cache bytes <input name="cache_limit_bytes" type="number" min="0"></label>
       <label>Log bytes <input name="log_limit_bytes" type="number" min="0"></label>
       <label>Default opt <input name="default_optimization" type="number" min="0" max="3"></label>
+      <select name="default_build_profile"><option>release</option><option>debug</option></select>
       <label>Max builds <input name="max_concurrent_actions" type="number" min="1"></label>
       <label><input name="pin_enabled" type="checkbox"> pin</label>
       <label><input name="trash_enabled" type="checkbox"> trash</label>
@@ -171,9 +173,9 @@ async function refresh() {
     const clients = await api('/api/v1/clients');
     $('#clients tbody').innerHTML = clients.clients.map(c => `<tr><td><code>${esc(c.client_id)}</code></td><td>${esc(c.mode)}</td><td class="${c.status==='online'?'ok':'bad'}">${esc(c.status)}</td><td><code>${esc(c.repo_path)}</code></td></tr>`).join('');
     const actions = await api('/api/v1/actions?limit=30');
-    $('#actions tbody').innerHTML = actions.actions.map(a => `<tr><td><code>${esc(a.id.slice(0,8))}</code><br><span class="muted">${esc(a.command.slice(0,60))}</span></td><td>${esc(a.status)}</td><td>${esc(a.optimization)}</td><td>${esc(a.target.os)}/${esc(a.target.arch)}</td><td class="bad">${esc(a.error || '')}</td></tr>`).join('');
+    $('#actions tbody').innerHTML = actions.actions.map(a => `<tr><td><code>${esc(a.id.slice(0,8))}</code><br><span class="muted">${esc(a.command.slice(0,60))}</span></td><td>${esc(a.status)}</td><td>${esc(a.profile)}</td><td>${esc(a.optimization)}</td><td>${esc(a.target.os)}/${esc(a.target.arch)}</td><td class="bad">${esc(a.error || '')}</td></tr>`).join('');
     const artifacts = await api('/api/v1/artifacts?limit=50');
-    $('#artifacts tbody').innerHTML = artifacts.artifacts.map(a => `<tr><td><code>${esc(a.id.slice(0,12))}</code></td><td>${esc(a.kind)}</td><td>${esc(a.optimization)}</td><td>${esc(fmtBytes(a.size_bytes))}</td><td><a href="/api/v1/artifacts/${encodeURIComponent(a.id)}/download">download</a></td></tr>`).join('');
+    $('#artifacts tbody').innerHTML = artifacts.artifacts.map(a => `<tr><td><code>${esc(a.id.slice(0,12))}</code></td><td>${esc(a.kind)}</td><td>${esc(a.profile)}</td><td>${esc(a.optimization)}</td><td>${esc(fmtBytes(a.size_bytes))}</td><td><a href="/api/v1/artifacts/${encodeURIComponent(a.id)}/download">download</a></td></tr>`).join('');
     const runs = await api('/api/v1/gc/runs');
     $('#gc-runs tbody').innerHTML = runs.runs.slice(0,20).map(r => `<tr><td>${esc(r.reason)}</td><td>${esc(r.trashed)}</td><td>${esc(r.deleted)}</td><td>${esc(fmtBytes(r.bytes_freed))}</td><td>${esc(fmtTime(r.finished_at))}</td></tr>`).join('');
     const trash = await api('/api/v1/trash');
@@ -190,6 +192,7 @@ async function refreshSettings() {
     form.cache_limit_bytes.value = settings.cache_limit_bytes;
     form.log_limit_bytes.value = settings.log_limit_bytes;
     form.default_optimization.value = settings.default_optimization;
+    form.default_build_profile.value = settings.default_build_profile;
     form.max_concurrent_actions.value = settings.max_concurrent_actions;
     form.pin_enabled.checked = settings.pin_enabled;
     form.trash_enabled.checked = settings.trash_enabled;
@@ -227,6 +230,7 @@ $('#add-dependency-form').addEventListener('submit', async (event) => {
     name: form.name.value,
     version: form.version.value,
     optimization: form.optimization.value ? Number(form.optimization.value) : null,
+    profile: form.profile.value,
     pin: form.pin.checked,
   };
   try {
@@ -280,6 +284,7 @@ $('#settings-form').addEventListener('submit', async (event) => {
     cache_limit_bytes: Number(form.cache_limit_bytes.value),
     log_limit_bytes: Number(form.log_limit_bytes.value),
     default_optimization: Number(form.default_optimization.value),
+    default_build_profile: form.default_build_profile.value,
     max_concurrent_actions: Number(form.max_concurrent_actions.value),
     pin_enabled: form.pin_enabled.checked,
     trash_enabled: form.trash_enabled.checked,

@@ -184,6 +184,7 @@ async fn execute_action(
         workdir = std::env::current_dir()
             .map_err(|err| crate::error::ApiError::internal(err.to_string()))?;
     }
+    env.insert("ELASTIC_BUILD_PROFILE".into(), action.profile.to_string());
     env.insert("ELASTIC_OPT_LEVEL".into(), action.optimization.to_string());
     env.insert("ELASTIC_TARGET_OS".into(), action.target.os.clone());
     env.insert("ELASTIC_TARGET_ARCH".into(), action.target.arch.clone());
@@ -283,6 +284,7 @@ async fn execute_action(
         "stdout": stdout,
         "stderr": stderr,
         "compiler_version": action.target.compiler_version,
+        "profile": action.profile,
         "optimization": action.optimization,
         "target": action.target,
     });

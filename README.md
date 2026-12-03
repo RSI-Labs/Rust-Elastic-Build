@@ -29,7 +29,7 @@ operating rules, API workflows, test recipes and extension checklists.
 
 | Requirement | Implementation |
 | --- | --- |
-| Fine-grained incremental compiler | Independent cache entries for `file`, `function`, `module_interface`, `generic_instance` and `build_action` units. Each has its own deterministic key containing unit, namespace, compiler key, optimization level, OS, architecture and compiler version (`elastic-core::cache`, `/api/v1/cache/*`). |
+| Fine-grained incremental compiler | Independent cache entries for `file`, `function`, `module_interface`, `generic_instance` and `build_action` units. Each has its own deterministic key containing unit, namespace, compiler key, build profile, optimization level, OS, architecture and compiler version (`elastic-core::cache`, `/api/v1/cache/*`). |
 | Global build coordinator | A partial unique index plus the coordinator deduplicates identical build actions across all clients. Concurrent requests wait for and share one execution (`actions_active_key`, `service::submit_action`, `ensure_package_binary`). |
 | Reference-aware artifact storage | `client_refs`, `artifact_deps`, `pins`, `leases`, `action_deps` and a reverse map of on-disk `artifact_locations` form a persistent graph. `GET /api/v1/artifacts/{id}/detail` explains every retention reason and whether an artifact is deletable. |
 | Cost-aware garbage collection | Orphan collection, cache-size pressure, trash retention, trash-size pressure, pin/lease/dependent protection and a retention score based on references, peak references, rebuild cost, recency and size (`elastic-core::gc`, `elastic-server::gc`). |
@@ -38,12 +38,12 @@ operating rules, API workflows, test recipes and extension checklists.
 ### Numbered draft requirements
 
 1. **Unified package management** — `packages` are published once and cached centrally; clients fetch source and binary archives into their local cache.
-2. **Compile once, share everywhere** — package builds have deterministic action keys and artifact IDs; one build is shared by every client with the same optimization/platform.
+2. **Compile once, share everywhere** — package builds have deterministic action keys and artifact IDs; one build is shared by every client with the same build profile, optimization and platform.
 3. **Reference-counted clients** — clients register first; add/remove operations update references. Unreferenced artifacts move to the trash or are deleted. Trash can be disabled, restored, aged out or evicted by value.
 4. **Unique module checksum** — SHA-256 over sorted `(relative file name, contents)` pairs, excluding build directories (`.git`, `.elastic`, `target`, `node_modules`).
 5. **Recursive dependency builds** — package manifests can declare dependencies. The server builds dependencies first, links artifact/reference edges, injects built dependency outputs through `ELASTIC_DEPS_DIR`, and collects the whole orphaned graph.
-6. **Optimization levels** — per-client optimization (0–3), default from settings, stored independently per level; higher levels cause a new binary artifact while source stays shared.
-7. **Source-only or binary publication** — packages may be source-only, built by the server, or supplied as prebuilt binaries. Binaries carry optimization, content checksum, OS, architecture and compiler version. Policies: `all`, `source_only`, `local_platform`.
+6. **Build profile and optimization** — every binary is keyed by `release`/`debug` profile and optimization 0–3. The defaults are **release** and **3 (maximum)**; source stays shared while profile/optimization produce independent binaries.
+7. **Source-only or binary publication** — packages may be source-only, built by the server, or supplied as prebuilt binaries. Binaries carry build profile, optimization, content checksum, OS, architecture and compiler version. Policies: `all`, `source_only`, `local_platform`.
 8. **Client deletion reporting** — dependency removal and client/repo destruction update the reference graph; orphaned modules are collected immediately.
 9. **Orphan scanning** — GC scans the graph; native/Docker repositories are scanned through `.elastic/deps/*.json` markers. Remote clients expose the same data through their callback daemon. A reverse map of artifact file locations is validated on every GC: if every reported file is missing or its checksum changed, the old binary cache becomes collectable.
 10. **Pin / unpin** — pins are recorded per `(artifact, client)`; GC honors them while the feature is enabled. Disabling pin protection makes pinned but unreferenced artifacts collectable.
@@ -75,10 +75,10 @@ cargo run -p elastic-client -- register \
   --mode native
 
 # 3. Publish and add a package
-cargo run -p elastic-client -- add demo@1.0.0 --source ./demo --opt 2
+cargo run -p elastic-client -- add demo@1.0.0 --source ./demo --opt 3 --profile release
 
 # 4. Fetch into the local cache, list, remove
-cargo run -p elastic-client -- fetch demo@1.0.0 --opt 2
+cargo run -p elastic-client -- fetch demo@1.0.0 --opt 3 --profile release
 cargo run -p elastic-client -- list
 cargo run -p elastic-client -- remove demo@1.0.0
 ```
@@ -104,8 +104,8 @@ references, pins and leases are removed and its artifacts are collected.
 ### Fully local / offline builds
 
 ```bash
-cargo run -p elastic-client -- local-build --source ./demo --opt 2
-cargo run -p elastic-client -- add demo@1.0.0 --offline --source ./demo --opt 2
+cargo run -p elastic-client -- local-build --source ./demo --opt 3 --profile release
+cargo run -p elastic-client -- add demo@1.0.0 --offline --source ./demo --opt 3 --profile release
 ```
 
 `--offline` never contacts the server; outputs are stored in
@@ -133,13 +133,13 @@ out.
 
 ```bash
 # Store a function-level object
-curl -X PUT 'http://127.0.0.1:7878/api/v1/cache/entries?unit=function&namespace=parse_args&hash=<compiler-key>&optimization=2' \
+curl -X PUT 'http://127.0.0.1:7878/api/v1/cache/entries?unit=function&namespace=parse_args&hash=<compiler-key>&profile=release&optimization=3' \
   --data-binary @function.o
 
 # Look it up from another agent
 curl -X POST http://127.0.0.1:7878/api/v1/cache/lookup \
   -H 'content-type: application/json' \
-  -d '{"unit":"function","namespace":"parse_args","hash":"<compiler-key>","optimization":2,"client_id":"another-agent"}'
+  -d '{"unit":"function","namespace":"parse_args","hash":"<compiler-key>","profile":"release","optimization":3,"client_id":"another-agent"}'
 ```
 
 Available units: `file`, `function`, `module_interface`, `generic_instance`,
@@ -168,6 +168,7 @@ base = "1.0.0"
 The server extracts the archive, computes the module checksum, stores the source
 blob and runs `build.command` inside the extracted tree with:
 
+- `ELASTIC_BUILD_PROFILE` (`release` or `debug`)
 - `ELASTIC_OPT_LEVEL`
 - `ELASTIC_TARGET_OS`, `ELASTIC_TARGET_ARCH`, `ELASTIC_COMPILER_VERSION`
 - `ELASTIC_PACKAGE_DIR`, `ELASTIC_ACTION_ID`, `ELASTIC_THREADS` (when set)
@@ -215,7 +216,7 @@ cargo test --workspace
 Coverage includes: all fine-grained cache units, checksum determinism, archive
 safety, deduplicated/concurrent builds, five-repo overlapping crate/package
 build-once verification, randomized multi-repo add/remove churn and
-reference-aware deletion, optimization/platform separation,
+reference-aware deletion, release/debug profile isolation, profile/optimization/platform separation,
 prebuilt binaries and download policies, dependency ordering, cycle/missing
 dependency errors, reference counting, trash restore/purge, disabled trash,
 pin lifecycle, remote timeout detachment, marker scanning, cost-aware eviction,
@@ -234,6 +235,12 @@ high-level client offline/online flows.
   operating system (`std::thread::available_parallelism()`), so a fresh server
   uses the machine's full parallel build capacity. Override it in `[settings]`
   or via `PATCH /api/v1/settings`; existing persisted settings keep their value.
+- New builds default to **release** and **maximum optimization (3)**. Use
+  `--profile debug` or `"profile":"debug"` to create a separate debug artifact,
+  and `--opt 0..3` to select a different optimization level.
+- Existing databases keep their persisted runtime settings. After upgrading,
+  set `default_build_profile=release` and `default_optimization=3` through
+  `PATCH /api/v1/settings` (or start with a fresh data directory).
 - Relative paths in the server TOML are resolved relative to the config file.
 - Runtime settings edited in the dashboard are persisted in SQLite and override
   the initial config values after the first start.

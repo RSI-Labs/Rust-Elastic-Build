@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use elastic_client::{AddOptions, ClientConfig, ElasticClient, LocalCache, MarkerStore};
-use elastic_core::{ClientMode, Target};
+use elastic_core::{BuildProfile, ClientMode, Target};
 
 fn write_package(root: &Path, counter: &Path) -> std::path::PathBuf {
     let source = root.join("source");
@@ -38,10 +38,14 @@ fn local_build_caches_outputs_and_executes_script_once() {
     let source = write_package(temp.path(), &counter);
     let cache = LocalCache::open(temp.path().join("cache")).unwrap();
 
-    let first = cache.build_local(&source, 2, local_target()).unwrap();
+    let first = cache
+        .build_local(&source, BuildProfile::Release, 2, local_target())
+        .unwrap();
     assert!(!first.cache_hit);
     assert_eq!(first.optimization, 2);
-    let second = cache.build_local(&source, 2, local_target()).unwrap();
+    let second = cache
+        .build_local(&source, BuildProfile::Release, 2, local_target())
+        .unwrap();
     assert!(second.cache_hit);
     assert_eq!(first.source_artifact_id, second.source_artifact_id);
     assert_eq!(first.binary_artifact_id, second.binary_artifact_id);
@@ -68,8 +72,12 @@ fn different_optimization_levels_have_different_local_cache_entries() {
     let counter = temp.path().join("count.txt");
     let source = write_package(temp.path(), &counter);
     let cache = LocalCache::open(temp.path().join("cache")).unwrap();
-    let low = cache.build_local(&source, 0, local_target()).unwrap();
-    let high = cache.build_local(&source, 3, local_target()).unwrap();
+    let low = cache
+        .build_local(&source, BuildProfile::Release, 0, local_target())
+        .unwrap();
+    let high = cache
+        .build_local(&source, BuildProfile::Release, 3, local_target())
+        .unwrap();
     assert_ne!(low.binary_artifact_id, high.binary_artifact_id);
     assert!(!high.cache_hit);
     assert_eq!(
@@ -104,6 +112,8 @@ fn offline_add_writes_markers_without_a_server() {
     assert_eq!(markers.len(), 1);
     assert_eq!(markers[0].name, "local");
     assert_eq!(markers[0].module_checksum, build.module_checksum);
+    assert_eq!(markers[0].profile, BuildProfile::Release);
+    assert_eq!(markers[0].optimization, 3);
     assert!(client.cache.has(build.source_artifact_id.as_str()));
     assert!(client
         .cache
@@ -128,6 +138,7 @@ fn marker_store_round_trip_and_clear() {
         name: "pkg".into(),
         version: "2.0.0".into(),
         module_checksum: "abc".into(),
+        profile: BuildProfile::Release,
         optimization: 2,
         target: local_target(),
         source_artifact_id: Some("source".into()),
@@ -167,5 +178,27 @@ fn client_config_round_trips_and_resolves_cache_path() {
     assert_eq!(
         loaded.cache_root(),
         temp.path().join("repo").join(".elastic").join("cache")
+    );
+}
+
+#[test]
+fn debug_and_release_have_separate_local_cache_entries() {
+    let temp = tempfile::tempdir().unwrap();
+    let counter = temp.path().join("count.txt");
+    let source = write_package(temp.path(), &counter);
+    let cache = LocalCache::open(temp.path().join("cache")).unwrap();
+    let release = cache
+        .build_local(&source, BuildProfile::Release, 3, local_target())
+        .unwrap();
+    let debug = cache
+        .build_local(&source, BuildProfile::Debug, 3, local_target())
+        .unwrap();
+    assert_eq!(release.profile, BuildProfile::Release);
+    assert_eq!(debug.profile, BuildProfile::Debug);
+    assert_ne!(release.binary_artifact_id, debug.binary_artifact_id);
+    assert!(!debug.cache_hit);
+    assert_eq!(
+        std::fs::read_to_string(&counter).unwrap().lines().count(),
+        2
     );
 }

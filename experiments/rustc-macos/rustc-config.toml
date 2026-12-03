@@ -1,0 +1,31 @@
+# Rustc bootstrap configuration used by the macOS Elastic Build experiment.
+# Copy to <rust-lang/rust>/config.toml and replace @LLVM_CONFIG@ if needed.
+
+profile = "compiler"
+
+[build]
+build = "aarch64-apple-darwin"
+host = ["aarch64-apple-darwin"]
+target = ["aarch64-apple-darwin"]
+compiler-docs = false
+docs = false
+
+[rust]
+download-rustc = false
+# Default experiment profile: optimized release-like compiler.
+# For a debug compiler set optimize = false, debug = true,
+# debug-assertions = true and incremental = true.
+optimize = true
+debug = false
+debug-assertions = false
+debuginfo-level = 0
+incremental = false
+debug-logging = false
+
+[llvm]
+download-ci-llvm = false
+assertions = false
+link-shared = true
+
+[target.aarch64-apple-darwin]
+llvm-config = "@LLVM_CONFIG@"

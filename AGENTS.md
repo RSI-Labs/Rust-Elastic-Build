@@ -20,7 +20,8 @@
 - **Default format command:** `cargo fmt --all`
 - **Fresh server defaults:** `bind=127.0.0.1`, `port=7878`,
   `data_dir=./elastic-data`, local worker enabled, build parallelism =
-  all logical CPU threads.
+  all logical CPU threads, build profile = `release`, optimization = `3`
+  (maximum).
 - **Server entry point:** `cargo run -p elastic-server -- --config <file>`
 - **Client entry point:** `cargo run -p elastic-client -- <command>`
 - **Do not run destructive operations against an existing `data_dir` unless the
@@ -29,8 +30,8 @@
 - **Package versions are immutable.** Publish different content under the same
   `name@version` only after bumping the version.
 - **A cache hit requires the same artifact key:** unit/namespace/hash +
-  optimization + OS/arch/compiler + variant, or package module checksum +
-  optimization + target.
+  build profile + optimization + OS/arch/compiler + variant, or package module
+  checksum + build profile + optimization + target.
 - **No authentication/TLS is built in.** Treat the server as trusted
   infrastructure.
 
@@ -150,14 +151,14 @@ crates/elastic-client/
 - **Blob:** the actual bytes in the content-addressed store; identified by
   SHA-256 of the bytes.
 - **Action:** one build step (`/bin/sh -c command`) with inputs, outputs,
-  optimization, target, threads, timeout and priority.
+  build profile, optimization, target, threads, timeout and priority.
 
 ### 3.2 Key invariants
 
 1. **One active action per action key.**
    `actions_active_key` is a partial unique index over
    `queued`, `blocked`, `running`. Identical requests share the existing action.
-2. **One binary artifact per package/optimization/target.**
+2. **One binary artifact per package/profile/optimization/target.**
    Deterministic artifact ID = SHA-256 of the artifact key.
 3. **Package source is shared by checksum.**
    Publishing identical source from multiple repos under the same
@@ -182,6 +183,7 @@ ArtifactKey {
   kind: source | binary | object | file | function |
         module_interface | generic_instance | build_action | action_output,
   module_checksum: source module checksum OR fine-grained compiler hash,
+  profile: debug | release,
   optimization: 0..3,
   target: { os, arch, compiler_version },
   variant: optional string
@@ -190,6 +192,11 @@ ArtifactKey {
 artifact_id = SHA-256(canonical_bytes(ArtifactKey))
 ```
 
+The default profile is `release`; the default optimization is `3` (maximum).
+Source artifacts are shared between debug and release and always use the
+canonical `release` source key. Binary and fine-grained artifacts are separate
+per profile.
+
 Source artifacts use portable target:
 
 ```json
@@ -197,7 +204,7 @@ Source artifacts use portable target:
 ```
 
 Package binary artifacts use `kind=binary`, the package module checksum,
-the requested optimization and the requested concrete target.
+the requested build profile, optimization and concrete target.
 
 ### 3.4 Action key
 
@@ -207,6 +214,7 @@ action_key = SHA-256(
   + sorted env
   + inputs
   + outputs
+  + profile
   + optimization
   + target.os/arch/compiler_version
 )
@@ -315,9 +323,9 @@ This writes `elastic-client.toml` by default (or `--config <path>`).
 
 ```bash
 # repo has a demo/ directory containing elastic.toml
-cargo run -p elastic-client -- add demo@1.0.0 --source ./demo --opt 2
+cargo run -p elastic-client -- add demo@1.0.0 --source ./demo --opt 3 --profile release
 
-cargo run -p elastic-client -- fetch demo@1.0.0 --opt 2
+cargo run -p elastic-client -- fetch demo@1.0.0 --opt 3 --profile release
 cargo run -p elastic-client -- list
 cargo run -p elastic-client -- remove demo@1.0.0
 ```
@@ -354,9 +362,9 @@ The daemon exposes `/health`, `/scan`, `/callback`.
 ### 4.7 Fully offline build
 
 ```bash
-cargo run -p elastic-client -- local-build --source ./demo --opt 2
+cargo run -p elastic-client -- local-build --source ./demo --opt 3 --profile release
 
-cargo run -p elastic-client -- add demo@1.0.0 --offline --source ./demo --opt 2
+cargo run -p elastic-client -- add demo@1.0.0 --offline --source ./demo --opt 3 --profile release
 ```
 
 `local-build`/`add --offline` never contact the server. They cache the source
@@ -418,6 +426,7 @@ The worker injects:
 
 | Variable | Meaning |
 | --- | --- |
+| `ELASTIC_BUILD_PROFILE` | `release` or `debug` |
 | `ELASTIC_OPT_LEVEL` | 0..3 |
 | `ELASTIC_TARGET_OS` | requested target OS |
 | `ELASTIC_TARGET_ARCH` | requested target architecture |
@@ -444,9 +453,9 @@ cat "$ELASTIC_DEPS_DIR/base-1.0.0/target/generated.txt" > target/out.txt
 ### 5.4 Package build lifecycle
 
 1. Publish source → module checksum → source artifact.
-2. Add dependency at an optimization/target.
+2. Add dependency at a build profile / optimization / target.
 3. Resolve dependency graph recursively.
-4. Compute deterministic binary artifact key.
+4. Compute deterministic binary artifact key including profile and optimization.
 5. Enqueue one action per `action_key` (deduplicated).
 6. Worker extracts source + dependency bundles, runs build, bundles outputs.
 7. Server marks the binary artifact live and wakes blocked dependents.
@@ -499,8 +508,9 @@ CLI:
 | `gc` | trigger server GC |
 | `show-config` | print resolved config |
 
-`add` options: `--source`, `--opt`, `--os`, `--arch`, `--compiler`, `--pin`,
-`--source-only`, `--binary-only`, `--offline`, `--timeout`.
+`add`/`fetch`/`local-build` options: `--source`, `--profile release|debug`
+(default `release`), `--opt 0..3` (default server setting `3`), `--os`, `--arch`,
+`--compiler`, `--pin`, `--source-only`, `--binary-only`, `--offline`, `--timeout`.
 
 ### 6.3 Local cache layout
 
@@ -513,8 +523,8 @@ CLI:
   <safe-name>@<safe-version>.json
 ```
 
-Markers contain name/version, module checksum, optimization, target, source and
-binary artifact IDs, timestamp.
+Markers contain name/version, module checksum, build profile, optimization, target,
+source and binary artifact IDs, timestamp.
 
 ### 6.4 High-level client behavior
 
@@ -532,7 +542,7 @@ binary artifact IDs, timestamp.
 ### 6.5 Offline semantics
 
 - `local-build` computes the same module checksum and deterministic binary
-  artifact keys.
+  artifact keys, including build profile and optimization.
 - Cache hit = no build script execution.
 - `add --offline --source DIR` writes a marker but does not touch the server.
 - Offline marker artifacts may not exist on the server; a later online
@@ -564,7 +574,8 @@ trash_enabled = true
 trash_limit_bytes = 2147483648
 trash_retention_secs = 604800
 pin_enabled = true
-default_optimization = 2
+default_build_profile = "release"
+default_optimization = 3
 # max_concurrent_actions = <logical CPU count>
 log_limit_bytes = 16777216
 log_keep_files = 3
@@ -589,7 +600,8 @@ Relative paths resolve relative to the config file directory.
 | `trash_limit_bytes` | 2 GiB | trash eviction limit |
 | `trash_retention_secs` | 7 days | trash age limit |
 | `pin_enabled` | true | pins protect from GC |
-| `default_optimization` | 2 | optimization when omitted |
+| `default_build_profile` | `release` | build profile when omitted |
+| `default_optimization` | 3 | optimization when omitted (maximum) |
 | `max_concurrent_actions` | logical CPUs | local worker concurrency |
 | `log_limit_bytes` | 16 MiB | JSONL rotation threshold |
 | `log_keep_files` | 3 | rotated log count |
@@ -649,8 +661,10 @@ elastic-server [--config PATH]
   logs/server.log.jsonl.1 ...
 ```
 
-There is currently **no schema migration framework**. Adding/removing DB columns
-requires either implementing migration logic or using a fresh data directory.
+The DB currently has only small **additive migrations** (for example the
+`profile` columns added to `artifacts`/`actions`). If you add a column, update
+`Db::init_schema` with an idempotent `ALTER TABLE` guarded by a
+`PRAGMA table_info` check, or explicitly document a data-directory reset.
 
 ---
 
@@ -823,7 +837,8 @@ Content-Type: application/json
 {
   "name": "demo",
   "version": "1.0.0",
-  "optimization": 2,
+  "profile": "release",
+  "optimization": 3,
   "target": {"os":"macos","arch":"aarch64","compiler_version":"latest"},
   "pin": false,
   "fetch": "both"
@@ -838,7 +853,8 @@ Content-Type: application/json
     "name": "demo",
     "version": "1.0.0",
     "module_checksum": "...",
-    "optimization": 2,
+    "profile": "release",
+    "optimization": 3,
     "target": { ... },
     "source": { ArtifactInfo },
     "binary": { ArtifactInfo } | null,
@@ -877,18 +893,18 @@ Rules:
 Prebuilt binary:
 
 ```http
-PUT /api/v1/packages/demo/1.0.0/binaries?optimization=2&os=macos&arch=aarch64&compiler_version=latest
+PUT /api/v1/packages/demo/1.0.0/binaries?profile=release&optimization=3&os=macos&arch=aarch64&compiler_version=latest
 Content-Type: application/octet-stream
 <tar.gz bundle>
 ```
 
 Requires the package source to exist first. Binary metadata includes content
-checksum, optimization, target and `prebuilt:true`.
+checksum, profile, optimization, target and `prebuilt:true`.
 
 Build endpoint:
 
 ```http
-POST /api/v1/packages/demo/1.0.0/build?optimization=2&os=macos&arch=aarch64&compiler_version=latest
+POST /api/v1/packages/demo/1.0.0/build?profile=release&optimization=3&os=macos&arch=aarch64&compiler_version=latest
 ```
 
 Response: `BuildPackageResponse` with package, optional artifact/action, state,
@@ -905,7 +921,7 @@ Downloads:
 Store (query metadata + raw body):
 
 ```http
-PUT /api/v1/cache/entries?unit=function&namespace=parse_args&hash=<compiler-key>&optimization=2&rebuild_cost_ms=1000&client_id=agent-a
+PUT /api/v1/cache/entries?unit=function&namespace=parse_args&hash=<compiler-key>&profile=release&optimization=3&rebuild_cost_ms=1000&client_id=agent-a
 Content-Type: application/octet-stream
 <bytes>
 ```
@@ -923,7 +939,8 @@ Content-Type: application/json
   "unit": "function",
   "namespace": "parse_args",
   "hash": "<compiler-key>",
-  "optimization": 2,
+  "profile": "release",
+  "optimization": 3,
   "target": {"os":"macos","arch":"aarch64","compiler_version":"latest"},
   "client_id": "agent-b",
   "lease_secs": 60
@@ -949,7 +966,8 @@ Units: `file`, `function`, `module_interface`, `generic_instance`,
   "id": "...",
   "kind": "binary",
   "module_checksum": "...",
-  "optimization": 2,
+  "profile": "release",
+  "optimization": 3,
   "target": {"os":"macos","arch":"aarch64","compiler_version":"latest"},
   "variant": "package-build",
   "size_bytes": 1234,
@@ -1023,7 +1041,8 @@ Content-Type: application/json
   "env": {},
   "inputs": ["sha256:..."],
   "outputs": ["out/a.o"],
-  "optimization": 2,
+  "profile": "release",
+  "optimization": 3,
   "target": {"os":"macos","arch":"aarch64","compiler_version":"latest"},
   "priority": 0,
   "threads": 4,
@@ -1148,7 +1167,8 @@ Settings PATCH accepts any subset of:
   "trash_limit_bytes": 2147483648,
   "trash_retention_secs": 604800,
   "pin_enabled": true,
-  "default_optimization": 2,
+  "default_build_profile": "release",
+  "default_optimization": 3,
   "max_concurrent_actions": 8,
   "log_limit_bytes": 16777216,
   "log_keep_files": 3,
@@ -1336,7 +1356,7 @@ cargo fmt --all
 cargo test --workspace --locked
 ```
 
-Current expected result: **69 passed, 0 failed** (may grow as tests are added).
+Current expected result: **72 passed, 0 failed** (may grow as tests are added).
 Tests use `tempfile`; no persistent `elastic-data` is written in the repo.
 
 ### Test inventory
@@ -1349,11 +1369,12 @@ Tests use `tempfile`; no persistent `elastic-data` is written in the repo.
 - manifest parsing
 - GC scoring/eligibility
 - CPU-default parallelism
+- default release profile and max optimization
 
 `elastic-client/tests/local.rs`:
 
 - local build cache hit/miss
-- target/optimization independence
+- target/optimization/profile independence
 - offline marker writing
 - marker round-trip
 - config path resolution
@@ -1364,7 +1385,7 @@ Tests use `tempfile`; no persistent `elastic-data` is written in the repo.
 - client modes/validation/heartbeat
 - package publish/imutability/checksum conflicts
 - shared build once across many clients
-- optimization/target separation
+- profile/optimization/target separation and release/debug cache isolation
 - source-only packages
 - dependency ordering
 - missing dependency/cycle rejection
@@ -1454,7 +1475,7 @@ docker run --rm \
 ```
 
 Tested with Docker 28.5.2, `linux/arm64`, 10 CPUs, Rust 1.100.1:
-**69 passed, 0 failed**.
+**72 passed, 0 failed**.
 
 If Docker Desktop on macOS rejects a project under `~/Documents` with
 `Operation not permitted`, copy the source to a Docker-shared temp directory
@@ -1515,15 +1536,17 @@ If Docker Desktop on macOS rejects a project under `~/Documents` with
 7. Add a test if it affects GC, logging, queueing or timeouts.
 
 Settings saved in SQLite override config after the first initialization. If you
-change a default, existing databases keep the old persisted value. Mention this
-in docs or provide a migration.
+change a default, existing databases keep the old persisted value. The
+profile/optimization defaults are `release`/`3`; existing databases should be
+updated with `PATCH /api/v1/settings` or a fresh data directory. Mention this in
+docs or provide a migration.
 
 ### 13.4 Schema changes
 
 There are no migrations. `CREATE TABLE IF NOT EXISTS` only handles new tables.
 If you add a column:
 
-- either add migration logic in `Db::open`/`init_schema`, or
+- add idempotent migration logic in `Db::init_schema` (preferred), or
 - explicitly document that the data directory must be recreated.
 
 Prefer additive tables over changing core columns; tests use fresh databases.
@@ -1623,6 +1646,7 @@ Also:
 
 Check full artifact key:
 
+- build profile (release vs debug)
 - optimization
 - OS/arch/compiler
 - source module checksum (file names + contents)
@@ -1714,6 +1738,12 @@ Client:
   register, heartbeat, add, remove, fetch, list, scan, destroy,
   pin, unpin, daemon, local-build, locations, report-location,
   validate-locations, status, gc, show-config
+  add/fetch/local-build: --profile release|debug (default release), --opt 0..3 (default 3)
+
+Critical cache identity:
+  profile (release/debug) + optimization + target
+  + unit/namespace/hash or module checksum
+  + variant
 
 Critical retention:
   client_refs

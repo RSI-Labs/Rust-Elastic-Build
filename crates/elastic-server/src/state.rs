@@ -97,6 +97,9 @@ impl AppState {
         if let Some(value) = patch.pin_enabled {
             settings.pin_enabled = value;
         }
+        if let Some(value) = patch.default_build_profile {
+            settings.default_build_profile = value;
+        }
         if let Some(value) = patch.default_optimization {
             if value > 3 {
                 return Err(ApiError::bad_request(

@@ -7,3 +7,7 @@ mode = "native"                       # native | docker | remote
 # host_repo_path = "/host/path/when/running/in/docker"
 # cache_dir = "/absolute/path/to/repo/.elastic/cache"
 heartbeat_secs = 30
+
+# `add`, `fetch`, and `local-build` default to:
+#   --profile release --opt 3
+# Use --profile debug for a separate debug cache entry.

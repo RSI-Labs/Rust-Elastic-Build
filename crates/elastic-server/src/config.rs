@@ -150,6 +150,11 @@ mod tests {
             config.settings.max_concurrent_actions,
             elastic_core::default_max_concurrent_actions()
         );
+        assert_eq!(
+            config.settings.default_build_profile,
+            elastic_core::BuildProfile::Release
+        );
+        assert_eq!(config.settings.default_optimization, 3);
     }
 
     #[test]

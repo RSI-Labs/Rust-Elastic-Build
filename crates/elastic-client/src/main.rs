@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use elastic_client::client::client_error_code;
 use elastic_client::{AddOptions, ApiClient, ClientConfig, ElasticClient, LocalCache};
-use elastic_core::{sha256_hex, ClientMode, FetchMode, Target};
+use elastic_core::{sha256_hex, BuildProfile, ClientMode, FetchMode, Target};
 use serde_json::json;
 
 #[derive(Debug, Parser)]
@@ -51,6 +51,9 @@ enum Command {
         source: Option<PathBuf>,
         #[arg(long)]
         opt: Option<u8>,
+        /// Build profile: release (default) or debug.
+        #[arg(long, default_value = "release")]
+        profile: String,
         #[arg(long)]
         os: Option<String>,
         #[arg(long)]
@@ -78,6 +81,9 @@ enum Command {
         spec: String,
         #[arg(long)]
         opt: Option<u8>,
+        /// Build profile: release (default) or debug.
+        #[arg(long, default_value = "release")]
+        profile: String,
         #[arg(long)]
         os: Option<String>,
         #[arg(long)]
@@ -114,6 +120,9 @@ enum Command {
         source: PathBuf,
         #[arg(long)]
         opt: Option<u8>,
+        /// Build profile: release (default) or debug.
+        #[arg(long, default_value = "release")]
+        profile: String,
         #[arg(long)]
         os: Option<String>,
         #[arg(long)]
@@ -158,6 +167,11 @@ fn parse_spec(spec: &str) -> anyhow::Result<(String, String)> {
         anyhow::bail!("package spec must be name@version, got {spec}");
     }
     Ok((name.to_string(), version.to_string()))
+}
+
+fn parse_profile(value: &str) -> anyhow::Result<BuildProfile> {
+    BuildProfile::parse(value)
+        .ok_or_else(|| anyhow::anyhow!("unknown profile {value}; use debug or release"))
 }
 
 fn target_from(os: Option<String>, arch: Option<String>, compiler: Option<String>) -> Target {
@@ -277,6 +291,7 @@ async fn main() -> anyhow::Result<()> {
             spec,
             source,
             opt,
+            profile,
             os,
             arch,
             compiler,
@@ -292,6 +307,7 @@ async fn main() -> anyhow::Result<()> {
             }
             let (name, version) = parse_spec(&spec)?;
             let options = AddOptions {
+                profile: parse_profile(&profile)?,
                 optimization: opt,
                 target: Some(target_from(os, arch, compiler)),
                 pin,
@@ -309,6 +325,7 @@ async fn main() -> anyhow::Result<()> {
                     "source_artifact_id": build.source_artifact_id,
                     "binary_artifact_id": build.binary_artifact_id,
                     "cache_hit": build.cache_hit,
+                    "profile": build.profile,
                     "optimization": build.optimization,
                     "target": build.target,
                 }))?;
@@ -347,6 +364,7 @@ async fn main() -> anyhow::Result<()> {
         Command::Fetch {
             spec,
             opt,
+            profile,
             os,
             arch,
             compiler,
@@ -358,6 +376,7 @@ async fn main() -> anyhow::Result<()> {
             }
             let (name, version) = parse_spec(&spec)?;
             let options = AddOptions {
+                profile: parse_profile(&profile)?,
                 optimization: opt,
                 target: Some(target_from(os, arch, compiler)),
                 pin: false,
@@ -452,6 +471,7 @@ async fn main() -> anyhow::Result<()> {
         Command::LocalBuild {
             source,
             opt,
+            profile,
             os,
             arch,
             compiler,
@@ -462,7 +482,8 @@ async fn main() -> anyhow::Result<()> {
             }
             let cache = LocalCache::open(config.cache_root())?;
             let target = target_from(os, arch, compiler);
-            let build = cache.build_local(&source, opt.unwrap_or(2), target)?;
+            let build =
+                cache.build_local(&source, parse_profile(&profile)?, opt.unwrap_or(3), target)?;
             print(&build)?;
         }
         Command::Daemon { port } => {

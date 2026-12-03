@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use elastic_core::{
-    now_ms, ActionStatus, AddDependencyRequest, AddDependencyResponse, ArtifactInfo,
+    now_ms, ActionStatus, AddDependencyRequest, AddDependencyResponse, ArtifactInfo, BuildProfile,
     CacheEntryQuery, CacheLookupRequest, DependencyInfo, DependencyMarker, FetchMode, Manifest,
     PackageInfo, RegisterClientRequest, ScanResult, Target,
 };
@@ -15,6 +15,7 @@ use crate::marker::MarkerStore;
 
 #[derive(Clone, Debug)]
 pub struct AddOptions {
+    pub profile: BuildProfile,
     pub optimization: Option<u8>,
     pub target: Option<Target>,
     pub pin: bool,
@@ -25,6 +26,7 @@ pub struct AddOptions {
 impl Default for AddOptions {
     fn default() -> Self {
         Self {
+            profile: BuildProfile::Release,
             optimization: None,
             target: None,
             pin: false,
@@ -104,6 +106,7 @@ impl ElasticClient {
         let request = AddDependencyRequest {
             name: name.to_string(),
             version: version.to_string(),
+            profile: Some(options.profile),
             optimization: options.optimization,
             target: Some(target.clone()),
             pin: options.pin,
@@ -150,6 +153,7 @@ impl ElasticClient {
             name: final_response.dependency.name.clone(),
             version: final_response.dependency.version.clone(),
             module_checksum: final_response.dependency.module_checksum.clone(),
+            profile: final_response.dependency.profile,
             optimization: final_response.dependency.optimization,
             target: final_response.dependency.target.clone(),
             source_artifact_id,
@@ -201,25 +205,43 @@ impl ElasticClient {
         let refs = self.api.list_dependencies(&self.config.client_id).await?;
         Ok(refs
             .into_iter()
-            .map(|reference| DependencyInfo {
-                name: reference.name,
-                version: reference.version,
-                module_checksum: reference.module_checksum.unwrap_or_default(),
-                optimization: 0,
-                target: Target::local(),
-                source: reference
+            .map(|reference| {
+                let source = reference
                     .artifacts
                     .iter()
                     .find(|artifact| artifact.kind == elastic_core::ArtifactKind::Source)
-                    .cloned(),
-                binary: reference
+                    .cloned();
+                let binary = reference
                     .artifacts
                     .iter()
                     .find(|artifact| artifact.kind == elastic_core::ArtifactKind::Binary)
-                    .cloned(),
-                state: "registered".into(),
-                action_id: None,
-                pinned: false,
+                    .cloned();
+                let profile = binary
+                    .as_ref()
+                    .or(source.as_ref())
+                    .map(|artifact| artifact.profile)
+                    .unwrap_or(BuildProfile::Release);
+                let optimization = binary
+                    .as_ref()
+                    .map(|artifact| artifact.optimization)
+                    .unwrap_or(0);
+                let target = binary
+                    .as_ref()
+                    .map(|artifact| artifact.target.clone())
+                    .unwrap_or_else(Target::local);
+                DependencyInfo {
+                    name: reference.name,
+                    version: reference.version,
+                    module_checksum: reference.module_checksum.unwrap_or_default(),
+                    profile,
+                    optimization,
+                    target,
+                    source,
+                    binary,
+                    state: "registered".into(),
+                    action_id: None,
+                    pinned: false,
+                }
             })
             .collect())
     }
@@ -275,6 +297,7 @@ impl ElasticClient {
         unit: elastic_core::CacheUnit,
         namespace: &str,
         hash: &str,
+        profile: BuildProfile,
         optimization: Option<u8>,
         target: Option<Target>,
     ) -> anyhow::Result<Option<ArtifactInfo>> {
@@ -282,6 +305,7 @@ impl ElasticClient {
             unit,
             namespace: namespace.to_string(),
             hash: hash.to_string(),
+            profile: Some(profile),
             optimization,
             target,
             client_id: Some(self.config.client_id.clone()),
@@ -301,6 +325,7 @@ impl ElasticClient {
         unit: elastic_core::CacheUnit,
         namespace: &str,
         hash: &str,
+        profile: BuildProfile,
         optimization: Option<u8>,
         target: Option<Target>,
         bytes: Vec<u8>,
@@ -309,6 +334,7 @@ impl ElasticClient {
             unit,
             namespace: namespace.to_string(),
             hash: hash.to_string(),
+            profile: Some(profile),
             optimization,
             os: target.as_ref().map(|target| target.os.clone()),
             arch: target.as_ref().map(|target| target.arch.clone()),
@@ -331,10 +357,10 @@ impl ElasticClient {
         options: &AddOptions,
     ) -> anyhow::Result<LocalBuild> {
         let target = self.target(options.target.clone());
-        let optimization = options.optimization.unwrap_or(2);
-        let build = self
-            .cache
-            .build_local(source, optimization, target.clone())?;
+        let optimization = options.optimization.unwrap_or(3);
+        let build =
+            self.cache
+                .build_local(source, options.profile, optimization, target.clone())?;
         if let Some(manifest) = Manifest::load(source)? {
             if let Some(package) = manifest.package {
                 if package.name != name || package.version != version {
@@ -352,6 +378,7 @@ impl ElasticClient {
             name: name.to_string(),
             version: version.to_string(),
             module_checksum: build.module_checksum.clone(),
+            profile: options.profile,
             optimization,
             target,
             source_artifact_id: Some(build.source_artifact_id.clone()),
@@ -371,6 +398,7 @@ impl ElasticClient {
                 &json!({
                     "artifact_id": artifact.id,
                     "kind": artifact.kind,
+                    "profile": artifact.profile,
                     "optimization": artifact.optimization,
                     "target": artifact.target,
                     "module_checksum": artifact.module_checksum,

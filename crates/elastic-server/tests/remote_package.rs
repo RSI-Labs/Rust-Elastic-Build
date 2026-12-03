@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use common::TestServer;
 use elastic_core::{
-    AddDependencyRequest, ClientMode, FetchMode, PackageInfo, RuntimeSettings, Target,
+    AddDependencyRequest, BuildProfile, ClientMode, FetchMode, PackageInfo, RuntimeSettings, Target,
 };
 use serde_json::{json, Value};
 
@@ -143,6 +143,7 @@ async fn remote_worker_can_execute_a_package_build_from_server_context() -> anyh
             &AddDependencyRequest {
                 name: "remote-build".into(),
                 version: "1.0.0".into(),
+                profile: Some(BuildProfile::Release),
                 optimization: Some(2),
                 target: Some(Target::local()),
                 pin: false,

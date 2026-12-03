@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use common::TestServer;
-use elastic_core::{ActionStatus, ClientMode, RuntimeSettings, SubmitActionRequest, Target};
+use elastic_core::{
+    ActionStatus, BuildProfile, ClientMode, RuntimeSettings, SubmitActionRequest, Target,
+};
 use serde_json::{json, Value};
 
 async fn store_cache_entry(
@@ -45,6 +47,7 @@ fn action_request(
         env: BTreeMap::new(),
         inputs: vec![],
         outputs: outputs.iter().map(|value| value.to_string()).collect(),
+        profile: Some(BuildProfile::Release),
         optimization: Some(2),
         target: Some(Target::local()),
         priority: Some(0),
