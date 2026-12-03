@@ -12,7 +12,8 @@ actions are executed with `/bin/sh`).
 
 See [`docs/architecture.md`](docs/architecture.md) for the full architecture
 walkthrough (components, reference graph, build flow, GC decisions and client
-modes).
+modes). For AI/coding agents, start with [`AGENTS.md`](AGENTS.md): it contains
+operating rules, API workflows, test recipes and extension checklists.
 
 ## Workspace
 
